@@ -1,14 +1,22 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
+using Npgsql;
 using SEAL.NET.Data;
+using SEAL.NET.Helpers;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Repositories.Implementations;
 using SEAL.NET.Repositories.Interfaces;
+using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Implementations;
 using SEAL.NET.Services.Interfaces;
+using System.Net.Sockets;
+using System.Threading.RateLimiting;
 using System.Security.Claims;
 using System.Text;
 
@@ -19,6 +27,7 @@ var connectionString =
     ?? builder.Configuration["DATABASE_URL"]
     ?? throw new InvalidOperationException("Connection string 'DefaultConnection' or 'DATABASE_URL' not found.");
 
+connectionString = BuildNpgsqlConnectionString(connectionString, builder.Configuration);
 
 var jwtKey = builder.Configuration["Jwt:Key"];
 if (builder.Environment.IsProduction() &&
@@ -32,7 +41,27 @@ if (builder.Environment.IsProduction() &&
 }
 
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseNpgsql(connectionString));
+    options.UseNpgsql(connectionString, npgsqlOptions =>
+    {
+        npgsqlOptions.CommandTimeout(20);
+
+        // The database is a Supabase pooler reached over the internet, so a dropped
+        // connection or a DNS blip is a normal event rather than a bug. Npgsql knows
+        // which failures are transient; without this every one of them surfaced as a
+        // request error, and at startup a single blip killed the process outright.
+        npgsqlOptions.EnableRetryOnFailure(
+            maxRetryCount: 3,
+            maxRetryDelay: TimeSpan.FromSeconds(5),
+            errorCodesToAdd: null);
+    }));
+
+// Without this the key ring lands on the container filesystem and dies with the
+// container, taking every outstanding password-reset link with it. The application
+// name is part of how keys are matched, so it must never change — renaming it
+// would strand the existing keys exactly as the old filesystem storage did.
+builder.Services.AddDataProtection()
+    .PersistKeysToDbContext<ApplicationDbContext>()
+    .SetApplicationName("SEAL.Hackathon");
 
 
 builder.Services.AddIdentity<ApplicationUser, IdentityRole<Guid>>(options =>
@@ -65,8 +94,10 @@ builder.Services.AddScoped<IJudgeDashboardService, JudgeDashboardService>();
 builder.Services.AddScoped<INotificationInboxService, NotificationInboxService>();
 builder.Services.AddScoped<IAuditLogQueryService, AuditLogQueryService>();
 builder.Services.AddScoped<IMentorService, MentorService>();
+builder.Services.AddScoped<IRoundStaffService, RoundStaffService>();
 builder.Services.AddScoped<IMentorAdminService, MentorAdminService>();
 builder.Services.AddScoped<IDocumentService, DocumentService>();
+builder.Services.AddScoped<ITeamChatService, TeamChatService>();
 builder.Services.AddScoped<ISubmissionService, SubmissionService>();
 builder.Services.AddScoped<IMatchmakingService, MatchmakingService>();
 builder.Services.AddScoped<IAdminUserService, AdminUserService>();
@@ -76,6 +107,8 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.AddScoped<IEmailService, EmailService>();
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<AuthTokenValidationCache>();
 
 
 builder.Services.AddAuthentication(options =>
@@ -102,25 +135,14 @@ builder.Services.AddAuthentication(options =>
         {
             var userManager = context.HttpContext.RequestServices
                 .GetRequiredService<UserManager<ApplicationUser>>();
+            var authTokenCache = context.HttpContext.RequestServices
+                .GetRequiredService<AuthTokenValidationCache>();
 
             var principal = context.Principal;
             var userId = principal?.FindFirstValue(ClaimTypes.NameIdentifier);
             if (string.IsNullOrWhiteSpace(userId) || !Guid.TryParse(userId, out _))
             {
                 context.Fail("Invalid authentication token.");
-                return;
-            }
-
-            var user = await userManager.FindByIdAsync(userId);
-            if (user == null)
-            {
-                context.Fail("User no longer exists.");
-                return;
-            }
-
-            if (!user.IsApproved)
-            {
-                context.Fail("Account is not approved.");
                 return;
             }
 
@@ -132,10 +154,10 @@ builder.Services.AddAuthentication(options =>
                 return;
             }
 
-            var currentStamp = await userManager.GetSecurityStampAsync(user);
-            if (!string.Equals(tokenStamp, currentStamp, StringComparison.Ordinal))
+            var validationError = await authTokenCache.ValidateAsync(userId, tokenStamp, userManager);
+            if (validationError != null)
             {
-                context.Fail("Session has been invalidated.");
+                context.Fail(validationError);
                 return;
             }
         }
@@ -154,6 +176,37 @@ builder.Services.AddAuthentication(options =>
     };
 });
 
+// Only the endpoints a stranger can reach are limited: signing in, registering,
+// and the password-reset pair, which sends mail to an address the caller chose.
+// Everything else already needs a valid cookie, and a limit there would punish
+// the chat panel and the judging queue, both of which poll.
+//
+// Partitioned by client IP. Behind Render's proxy that is the forwarded address,
+// which UseForwardedHeaders has already resolved by the time this runs.
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.AddPolicy(RateLimitPolicies.Auth, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                // Room for a few typos and a retry, not for guessing passwords.
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+            }));
+
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.ContentType = "application/json";
+        await context.HttpContext.Response.WriteAsync(
+            "{\"message\":\"Too many attempts. Wait a minute and try again.\"}",
+            cancellationToken);
+    };
+});
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
@@ -168,8 +221,18 @@ builder.Services.AddCors(options =>
     });
 });
 
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+    });
 builder.Services.AddEndpointsApiExplorer();
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 builder.Services.AddSwaggerGen(options =>
 {
     options.AddSecurityDefinition("CookieAuth", new OpenApiSecurityScheme
@@ -232,7 +295,7 @@ app.Use(async (context, next) =>
 
 using (var scope = app.Services.CreateScope())
 {
-    await DbSeeder.SeedRolesAndAdminAsync(scope.ServiceProvider);
+    await SeedDatabaseOnStartupAsync(app, scope.ServiceProvider);
 }
 
 if (app.Environment.IsDevelopment())
@@ -241,12 +304,14 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+app.UseForwardedHeaders();
 app.UseHttpsRedirection();
 
 app.UseCors("AllowFrontend");
 
 app.UseMiddleware<SEAL.NET.Middleware.CsrfOriginValidationMiddleware>();
 
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -272,3 +337,89 @@ app.MapGet("/health", async (ApplicationDbContext dbContext, ILoggerFactory logg
 app.MapControllers();
 
 app.Run();
+
+static string BuildNpgsqlConnectionString(string connectionString, IConfiguration configuration)
+{
+    var builder = new NpgsqlConnectionStringBuilder(connectionString)
+    {
+        Pooling = true,
+        MinPoolSize = 0,
+        MaxPoolSize = configuration.GetValue<int?>("Database:MaxPoolSize") ?? 5,
+        Timeout = configuration.GetValue<int?>("Database:TimeoutSeconds") ?? 15,
+        CommandTimeout = configuration.GetValue<int?>("Database:CommandTimeoutSeconds") ?? 20,
+        ConnectionIdleLifetime = configuration.GetValue<int?>("Database:ConnectionIdleLifetimeSeconds") ?? 10,
+        ConnectionPruningInterval = configuration.GetValue<int?>("Database:ConnectionPruningIntervalSeconds") ?? 5
+    };
+
+    return builder.ConnectionString;
+}
+
+static async Task SeedDatabaseOnStartupAsync(WebApplication app, IServiceProvider serviceProvider)
+{
+    var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseSeeder");
+    var delays = new[] { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10) };
+
+    for (var attempt = 0; attempt <= delays.Length; attempt++)
+    {
+        try
+        {
+            await DbSeeder.SeedRolesAndAdminAsync(serviceProvider);
+            return;
+        }
+        catch (PostgresException ex) when (IsSupabasePoolLimit(ex) && attempt < delays.Length)
+        {
+            logger.LogWarning(
+                ex,
+                "Supabase connection pool is full while seeding database. Retrying in {DelaySeconds}s.",
+                delays[attempt].TotalSeconds);
+            await Task.Delay(delays[attempt]);
+        }
+        catch (PostgresException ex) when (IsSupabasePoolLimit(ex) && app.Environment.IsDevelopment())
+        {
+            logger.LogWarning(
+                ex,
+                "Supabase connection pool stayed full after retries. Skipping startup seed in Development.");
+            return;
+        }
+        // A DNS hiccup or a dropped socket on the way to Supabase used to end the
+        // process here. EF's retrying strategy does not cover it: a failed lookup
+        // surfaces as a bare SocketException, and the detector only recognises
+        // NpgsqlException and TimeoutException, so this loop has to catch it.
+        catch (Exception ex) when (IsTransientNetworkFailure(ex) && attempt < delays.Length)
+        {
+            logger.LogWarning(
+                ex,
+                "Could not reach the database while seeding. Retrying in {DelaySeconds}s.",
+                delays[attempt].TotalSeconds);
+            await Task.Delay(delays[attempt]);
+        }
+        catch (Exception ex) when (IsTransientNetworkFailure(ex) && app.Environment.IsDevelopment())
+        {
+            logger.LogWarning(
+                ex,
+                "Database stayed unreachable after retries. Skipping startup seed in Development.");
+            return;
+        }
+    }
+}
+
+static bool IsSupabasePoolLimit(PostgresException ex)
+{
+    return ex.MessageText.Contains("MAXCONNSESSION", StringComparison.OrdinalIgnoreCase)
+        || ex.MessageText.Contains("max clients", StringComparison.OrdinalIgnoreCase);
+}
+
+// Reaching the database means DNS, TCP and TLS, and any of the three can fail for a
+// moment without anything being wrong. Outside Development an exhausted retry means
+// the process still dies, which is the honest signal that the database is gone.
+static bool IsTransientNetworkFailure(Exception ex)
+{
+    for (Exception? inner = ex; inner != null; inner = inner.InnerException)
+    {
+        if (inner is SocketException or IOException or TimeoutException)
+            return true;
+        if (inner is NpgsqlException { IsTransient: true })
+            return true;
+    }
+    return false;
+}

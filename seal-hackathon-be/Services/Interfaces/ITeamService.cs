@@ -22,9 +22,8 @@ namespace SEAL.NET.Services.Interfaces
         Task<ServiceResult> AddMemberAsync(Guid currentUserId, Guid teamId, AddTeamMemberRequest request);
         Task<ServiceResult> RemoveMemberAsync(Guid currentUserId, Guid teamId, Guid userId);
         Task<ServiceResult> GetTeamByIdAsync(Guid currentUserId, Guid teamId, bool isPrivileged);
-        Task<ServiceResult> GetMentorsAsync();
-        Task<ServiceResult> AssignMentorToMyTeamAsync(Guid currentUserId, ChooseMentorRequest request);
-        Task<ServiceResult> RemoveMentorFromMyTeamAsync(Guid currentUserId);
+        // Mentors are allocated by an organiser per round, so a team no longer picks
+        // its own and there is nothing for a mentor to accept or decline.
         Task<ServiceResult> CreateKickRequestAsync(Guid currentUserId, Guid userId, CreateKickRequestRequest request);
         Task<ServiceResult> GetPendingKickRequestsForJudgeAsync(Guid judgeUserId);
         Task<ServiceResult> ApproveKickRequestAsync(Guid judgeUserId, Guid kickRequestId);

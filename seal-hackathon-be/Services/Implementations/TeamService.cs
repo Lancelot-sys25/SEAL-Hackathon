@@ -14,15 +14,18 @@ namespace SEAL.NET.Services.Implementations
         private readonly ApplicationDbContext _context;
         private readonly INotificationService _notificationService;
         private readonly UserManager<ApplicationUser> _userManager;
+        private readonly ILogger<TeamService> _logger;
 
         public TeamService(
             ApplicationDbContext context,
             INotificationService notificationService,
-            UserManager<ApplicationUser> userManager)
+            UserManager<ApplicationUser> userManager,
+            ILogger<TeamService> logger)
         {
             _context = context;
             _notificationService = notificationService;
             _userManager = userManager;
+            _logger = logger;
         }
 
         private async Task<Team?> GetCurrentUserTeamAsync(Guid userId)
@@ -236,6 +239,34 @@ namespace SEAL.NET.Services.Implementations
             if (duplicateTeamName)
                 return ServiceResult.BadRequest("Team name already exists in this category.");
 
+            // Optional inline mentor: resolved and validated BEFORE anything is added
+            // to the change tracker. NotificationService shares this scoped
+            // DbContext and calls SaveChangesAsync, so any Add() staged before a
+            // later validation failure would already be committed by the time we
+            // returned BadRequest — leaving a half-created team behind.
+            ApplicationUser? mentor = null;
+            if (request.MentorId.HasValue)
+            {
+                mentor = await _userManager.FindByIdAsync(request.MentorId.Value.ToString());
+                if (mentor == null)
+                    return ServiceResult.BadRequest("Selected mentor was not found.");
+
+                if (!mentor.IsApproved)
+                    return ServiceResult.BadRequest("Selected mentor's account is disabled.");
+
+                if (!await _userManager.IsInRoleAsync(mentor, "Mentor"))
+                    return ServiceResult.BadRequest("Selected user is not a mentor.");
+
+                // Mentor must have registered for this event (eventId is the team's
+                // category's event, resolved above).
+                var mentorIsRegistered = await _context.Events
+                    .Where(e => e.EventId == eventId)
+                    .SelectMany(e => e.RegisteredMentors)
+                    .AnyAsync(u => u.Id == mentor.Id);
+                if (!mentorIsRegistered)
+                    return ServiceResult.BadRequest("Selected mentor has not registered for this event.");
+            }
+
             var firstRound = await _context.Rounds
                 .Where(r => r.EventId == eventId)
                 .OrderBy(r => r.RoundOrder)
@@ -260,63 +291,44 @@ namespace SEAL.NET.Services.Implementations
                 Role = "Leader"
             });
 
-            // For all other members, create a pending team invitation and system notification
-            foreach (var memberId in allMemberIds)
+            // For all other members, stage a pending team invitation. Notifications are
+            // sent after the save below, never between Add() calls — notifying here
+            // would flush a partially built team through the shared DbContext.
+            var invitedMemberIds = allMemberIds.Where(id => id != leaderId).ToList();
+            foreach (var memberId in invitedMemberIds)
             {
-                if (memberId != leaderId)
+                _context.TeamInvitations.Add(new TeamInvitation
                 {
-                    var invitation = new TeamInvitation
-                    {
-                        TeamId = team.TeamId,
-                        InviterUserId = leaderId,
-                        InviteeUserId = memberId,
-                        Status = InvitationStatus.Pending,
-                        Message = $"Invitation to join team {team.TeamName}",
-                        CreatedAt = DateTime.UtcNow
-                    };
-
-                    _context.TeamInvitations.Add(invitation);
-
-                    try
-                    {
-                        await _notificationService.CreateAsync(
-                            memberId,
-                            "Team Invitation",
-                            $"You have been invited to join team {team.TeamName}.",
-                            "team"
-                        );
-                    }
-                    catch { }
-                }
-            }
-
-            // Optional inline mentor assignment. Validated up front so a bad MentorId
-            // surfaces as the BadRequest the client expects instead of half-creating
-            // a team and then failing. Everything below saves in one SaveChangesAsync,
-            // so the team + invitations + mentor row commit atomically.
-            if (request.MentorId.HasValue)
-            {
-                var mentor = await _userManager.FindByIdAsync(request.MentorId.Value.ToString());
-                if (mentor == null)
-                    return ServiceResult.BadRequest("Selected mentor was not found.");
-
-                if (!mentor.IsApproved)
-                    return ServiceResult.BadRequest("Selected mentor's account is disabled.");
-
-                if (!await _userManager.IsInRoleAsync(mentor, "Mentor"))
-                    return ServiceResult.BadRequest("Selected user is not a mentor.");
-
-                _context.MentorAssignments.Add(new MentorAssignment
-                {
-                    MentorUserId = mentor.Id,
                     TeamId = team.TeamId,
-                    AssignedByUserId = leaderId,
-                    IsActive = true,
-                    AssignedAt = DateTime.UtcNow
+                    InviterUserId = leaderId,
+                    InviteeUserId = memberId,
+                    Status = InvitationStatus.Pending,
+                    Message = $"Invitation to join team {team.TeamName}",
+                    CreatedAt = DateTime.UtcNow
                 });
             }
 
+            // Mentor assignments are now handled directly by Admin.
             await _context.SaveChangesAsync();
+
+            // Notify invited members only after the team is persisted, so a notify
+            // failure can't make the caller think creation failed. One batch call
+            // instead of one save per member.
+            if (invitedMemberIds.Count > 0)
+            {
+                try
+                {
+                    await _notificationService.CreateForUsersAsync(
+                        invitedMemberIds,
+                        "Team Invitation",
+                        $"You have been invited to join team {team.TeamName}.",
+                        "team");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to notify invited members for team {TeamId}.", team.TeamId);
+                }
+            }
 
             // Notify the mentor only after the row is persisted, so a notify failure
             // can't make the caller think creation failed.
@@ -326,11 +338,14 @@ namespace SEAL.NET.Services.Implementations
                 {
                     await _notificationService.CreateAsync(
                         request.MentorId.Value,
-                        "Mentor Assignment",
-                        $"You have been selected to mentor team {team.TeamName}.",
+                        "Mentor Invitation",
+                        $"Team {team.TeamName} invited you to be their mentor. Accept or decline from your dashboard.",
                         "team");
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to notify mentor {MentorId} about invitation for team {TeamId}.", request.MentorId.Value, team.TeamId);
+                }
             }
 
             return ServiceResult.Ok(new
@@ -349,10 +364,18 @@ namespace SEAL.NET.Services.Implementations
             if (team == null)
                 return ServiceResult.NotFound("You have not joined any team yet.");
 
-            var activeMentor = await _context.MentorAssignments
+            var activeMentorAssignment = await _context.MentorAssignments
                 .Where(ma => ma.TeamId == team.TeamId && ma.IsActive)
                 .Include(ma => ma.Mentor)
-                .Select(ma => ma.Mentor)
+                .FirstOrDefaultAsync();
+
+            var activeMentor = activeMentorAssignment?.Mentor;
+
+            var pendingMentorInvite = await _context.MentorAssignments
+                .Where(ma => ma.TeamId == team.TeamId && ma.Status == InvitationStatus.Pending)
+                .Include(ma => ma.Mentor)
+                .OrderByDescending(ma => ma.AssignedAt)
+                .Select(ma => new { ma.Id, ma.Mentor.FullName, ma.AssignedAt })
                 .FirstOrDefaultAsync();
 
             var assignedJudge = await _context.JudgeAssignments
@@ -364,8 +387,8 @@ namespace SEAL.NET.Services.Implementations
                 .Select(ja => ja.Judge)
                 .FirstOrDefaultAsync();
 
-            var hideMentorAndJudge = team.Status == TeamStatus.Rejected || 
-                                     team.Status == TeamStatus.Eliminated || 
+            var hideMentorAndJudge = team.Status == TeamStatus.Rejected ||
+                                     team.Status == TeamStatus.Eliminated ||
                                      team.Status == TeamStatus.Withdrawn;
 
             return ServiceResult.Ok(new
@@ -401,6 +424,13 @@ namespace SEAL.NET.Services.Implementations
                     email = activeMentor.Email,
                     schoolName = activeMentor.SchoolName
                 },
+                mentorNotes = hideMentorAndJudge ? null : activeMentorAssignment?.Notes,
+                pendingMentorInvite = (hideMentorAndJudge || pendingMentorInvite == null) ? null : new
+                {
+                    assignmentId = pendingMentorInvite.Id,
+                    mentorName = pendingMentorInvite.FullName,
+                    invitedAt = pendingMentorInvite.AssignedAt
+                },
                 judge = (hideMentorAndJudge || assignedJudge == null) ? null : new
                 {
                     id = assignedJudge.Id,
@@ -417,9 +447,9 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> GetMentoringTeamsAsync(Guid currentUserId)
         {
-            var mentoredTeams = await _context.MentorAssignments
-                .Where(ma => ma.MentorUserId == currentUserId && ma.IsActive)
-                .Select(ma => ma.Team)
+            var mentoredTeams = await _context.Teams
+                .Where(t => _context.MentorAssignments.Any(ma =>
+                    ma.TeamId == t.TeamId && ma.MentorUserId == currentUserId && ma.IsActive))
                 .Include(t => t.Category)
                     .ThenInclude(c => c.Event)
                 .Include(t => t.CurrentRound)
@@ -587,7 +617,10 @@ namespace SEAL.NET.Services.Implementations
                     "team"
                 );
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to notify user {UserId} about invitation for team {TeamId}.", user.Id, team.TeamId);
+            }
 
             return ServiceResult.OkMessage("Invitation sent successfully.");
         }
@@ -691,7 +724,10 @@ namespace SEAL.NET.Services.Implementations
                             $"Team {teamName} has been disbanded by its leader.",
                             "team");
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to notify members after team {TeamId} was disbanded.", team.TeamId);
+                    }
                 }
 
                 return ServiceResult.OkMessage("You have left the team and disbanded it.");
@@ -873,10 +909,18 @@ namespace SEAL.NET.Services.Implementations
             if (!isMember && !isPrivileged)
                 return ServiceResult.Forbidden();
 
-            var activeMentor = await _context.MentorAssignments
+            var activeMentorAssignment = await _context.MentorAssignments
                 .Where(ma => ma.TeamId == team.TeamId && ma.IsActive)
                 .Include(ma => ma.Mentor)
-                .Select(ma => ma.Mentor)
+                .FirstOrDefaultAsync();
+
+            var activeMentor = activeMentorAssignment?.Mentor;
+
+            var pendingMentorInvite = await _context.MentorAssignments
+                .Where(ma => ma.TeamId == team.TeamId && ma.Status == InvitationStatus.Pending)
+                .Include(ma => ma.Mentor)
+                .OrderByDescending(ma => ma.AssignedAt)
+                .Select(ma => new { ma.Id, ma.Mentor.FullName, ma.AssignedAt })
                 .FirstOrDefaultAsync();
 
             var assignedJudge = await _context.JudgeAssignments
@@ -888,8 +932,8 @@ namespace SEAL.NET.Services.Implementations
                 .Select(ja => ja.Judge)
                 .FirstOrDefaultAsync();
 
-            var hideMentorAndJudge = team.Status == TeamStatus.Rejected || 
-                                     team.Status == TeamStatus.Eliminated || 
+            var hideMentorAndJudge = team.Status == TeamStatus.Rejected ||
+                                     team.Status == TeamStatus.Eliminated ||
                                      team.Status == TeamStatus.Withdrawn;
 
             return ServiceResult.Ok(new
@@ -898,6 +942,8 @@ namespace SEAL.NET.Services.Implementations
                 team.TeamName,
                 status = team.Status.ToString(),
                 registeredAt = team.CreatedAt.ToString("MMM dd, yyyy"),
+                team.EliminationReason,
+                team.EliminatedAt,
                 category = new
                 {
                     team.Category!.CategoryId,
@@ -936,6 +982,13 @@ namespace SEAL.NET.Services.Implementations
                     email = activeMentor.Email,
                     schoolName = activeMentor.SchoolName
                 },
+                mentorNotes = hideMentorAndJudge ? null : activeMentorAssignment?.Notes,
+                pendingMentorInvite = (hideMentorAndJudge || pendingMentorInvite == null) ? null : new
+                {
+                    assignmentId = pendingMentorInvite.Id,
+                    mentorName = pendingMentorInvite.FullName,
+                    invitedAt = pendingMentorInvite.AssignedAt
+                },
                 judge = (hideMentorAndJudge || assignedJudge == null) ? null : new
                 {
                     id = assignedJudge.Id,
@@ -948,157 +1001,6 @@ namespace SEAL.NET.Services.Implementations
                 finalRank = team.FinalRank,
                 finalPrize = team.FinalPrize
             });
-        }
-
-        // Soft cap used purely to surface an "availability" hint to teams choosing a
-        // mentor. It does NOT block assignment (no business rule limits mentor load),
-        // so this stays a display concern only.
-        private const int MentorSoftCapacity = 5;
-
-        public async Task<ServiceResult> GetMentorsAsync()
-        {
-            var mentorRole = await _context.Roles.FirstOrDefaultAsync(r => r.Name == "Mentor");
-            if (mentorRole == null)
-                return ServiceResult.Ok(new List<object>());
-
-            var mentorUserIds = await _context.UserRoles
-                .Where(ur => ur.RoleId == mentorRole.Id)
-                .Select(ur => ur.UserId)
-                .ToListAsync();
-
-            // Active mentee counts in one grouped query (avoids N+1 per mentor).
-            var menteeCounts = await _context.MentorAssignments
-                .Where(ma => ma.IsActive && mentorUserIds.Contains(ma.MentorUserId))
-                .GroupBy(ma => ma.MentorUserId)
-                .Select(g => new { MentorId = g.Key, Count = g.Count() })
-                .ToDictionaryAsync(x => x.MentorId, x => x.Count);
-
-            var mentors = await _context.Users
-                .Where(u => mentorUserIds.Contains(u.Id) && u.IsApproved)
-                .Select(u => new
-                {
-                    u.Id,
-                    u.FullName,
-                    u.Email,
-                    u.SchoolName,
-                    u.DeveloperRole,
-                    u.ProgrammingLanguages
-                })
-                .ToListAsync();
-
-            var result = mentors
-                .Select(u =>
-                {
-                    var teamsMentored = menteeCounts.TryGetValue(u.Id, out var c) ? c : 0;
-                    return new
-                    {
-                        id = u.Id,
-                        fullName = u.FullName,
-                        email = u.Email,
-                        schoolName = u.SchoolName,
-                        developerRole = u.DeveloperRole?.ToString(),
-                        skills = Helpers.DeveloperProfileOptions.ParseLanguages(u.ProgrammingLanguages),
-                        teamsMentored,
-                        // "Available" while under the soft cap, otherwise "Busy".
-                        availability = teamsMentored >= MentorSoftCapacity ? "Busy" : "Available"
-                    };
-                })
-                .OrderBy(m => m.teamsMentored)
-                .ThenBy(m => m.fullName)
-                .ToList();
-
-            return ServiceResult.Ok(result);
-        }
-
-        public async Task<ServiceResult> AssignMentorToMyTeamAsync(Guid currentUserId, ChooseMentorRequest request)
-        {
-            var team = await GetCurrentUserTeamAsync(currentUserId);
-
-            if (team == null)
-                return ServiceResult.NotFound("You have not joined any team yet.");
-
-            if (team.LeaderId != currentUserId)
-                return ServiceResult.Forbidden();
-
-            if (team.Status != TeamStatus.Pending)
-                return ServiceResult.BadRequest("Cannot modify team after approval.");
-
-            var mentor = await _userManager.FindByIdAsync(request.MentorUserId.ToString());
-            if (mentor == null)
-                return ServiceResult.NotFound("Mentor user not found.");
-
-            if (!mentor.IsApproved)
-                return ServiceResult.BadRequest("This mentor's account is disabled.");
-
-            var isMentor = await _userManager.IsInRoleAsync(mentor, "Mentor");
-            if (!isMentor)
-                return ServiceResult.BadRequest("Selected user is not a mentor.");
-
-            // Deactivate any existing active mentor assignments for this team
-            var activeAssignments = await _context.MentorAssignments
-                .Where(ma => ma.TeamId == team.TeamId && ma.IsActive)
-                .ToListAsync();
-
-            foreach (var ma in activeAssignments)
-            {
-                ma.IsActive = false;
-            }
-
-            var assignment = new MentorAssignment
-            {
-                MentorUserId = request.MentorUserId,
-                TeamId = team.TeamId,
-                AssignedByUserId = currentUserId,
-                IsActive = true,
-                AssignedAt = DateTime.UtcNow
-            };
-
-            _context.MentorAssignments.Add(assignment);
-            await _context.SaveChangesAsync();
-
-            // Notify mentor
-            try
-            {
-                await _notificationService.CreateAsync(
-                    mentor.Id,
-                    "Mentor Assignment",
-                    $"You have been selected to mentor team {team.TeamName}.",
-                    "team"
-                );
-            }
-            catch { }
-
-            return ServiceResult.OkMessage("Mentor selected successfully.");
-        }
-
-        public async Task<ServiceResult> RemoveMentorFromMyTeamAsync(Guid currentUserId)
-        {
-            var team = await GetCurrentUserTeamAsync(currentUserId);
-
-            if (team == null)
-                return ServiceResult.NotFound("You have not joined any team yet.");
-
-            if (team.LeaderId != currentUserId)
-                return ServiceResult.Forbidden();
-
-            if (team.Status != TeamStatus.Pending)
-                return ServiceResult.BadRequest("Cannot modify team after approval.");
-
-            var activeAssignments = await _context.MentorAssignments
-                .Where(ma => ma.TeamId == team.TeamId && ma.IsActive)
-                .ToListAsync();
-
-            if (!activeAssignments.Any())
-                return ServiceResult.BadRequest("Your team does not have a mentor assigned.");
-
-            foreach (var ma in activeAssignments)
-            {
-                ma.IsActive = false;
-            }
-
-            await _context.SaveChangesAsync();
-
-            return ServiceResult.OkMessage("Mentor removed successfully.");
         }
 
         public async Task<ServiceResult> CreateKickRequestAsync(Guid currentUserId, Guid userId, CreateKickRequestRequest request)
@@ -1390,7 +1292,10 @@ namespace SEAL.NET.Services.Implementations
                     );
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to notify leader {LeaderId} about join request for team {TeamId}.", team.LeaderId, team.TeamId);
+            }
 
             return ServiceResult.OkMessage("Join request sent successfully.");
         }
@@ -1399,7 +1304,7 @@ namespace SEAL.NET.Services.Implementations
         {
             if (string.IsNullOrWhiteSpace(query))
             {
-                return ServiceResult.Ok(new List<string>());
+                return ServiceResult.Ok(new List<object>());
             }
 
             var category = await _context.Categories.FirstOrDefaultAsync(c => c.CategoryId == categoryId);
@@ -1421,7 +1326,7 @@ namespace SEAL.NET.Services.Implementations
             var memberRole = await _context.Roles.FirstOrDefaultAsync(r => r.Name == "Member");
             if (memberRole == null)
             {
-                return ServiceResult.Ok(new List<string>());
+                return ServiceResult.Ok(new List<object>());
             }
 
             var memberUserIdsQuery = _context.Set<IdentityUserRole<Guid>>()
@@ -1430,17 +1335,26 @@ namespace SEAL.NET.Services.Implementations
 
             var queryLower = query.Trim().ToLower();
 
-            var matchingEmails = await _context.Users
+            var matchingUsers = await _context.Users
                 .Where(u => u.IsApproved &&
                             memberUserIdsQuery.Contains(u.Id) &&
                             u.Id != currentUserId &&
                             !userIdsAlreadyJoined.Contains(u.Id) &&
-                            u.Email != null && u.Email.ToLower().Contains(queryLower))
-                .Select(u => u.Email!)
+                            (
+                                (u.Email != null && u.Email.ToLower().Contains(queryLower)) ||
+                                (u.StudentCode != null && u.StudentCode.ToLower().Contains(queryLower)) ||
+                                (u.FullName != null && u.FullName.ToLower().Contains(queryLower))
+                            ))
+                .Select(u => new
+                {
+                    Email = u.Email,
+                    FullName = u.FullName,
+                    StudentCode = u.StudentCode
+                })
                 .Take(10)
                 .ToListAsync();
 
-            return ServiceResult.Ok(matchingEmails);
+            return ServiceResult.Ok(matchingUsers);
         }
     }
 }

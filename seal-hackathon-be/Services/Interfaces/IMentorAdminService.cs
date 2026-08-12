@@ -1,13 +1,16 @@
-using SEAL.NET.DTOs.Team;
 using SEAL.NET.Services.Common;
 
 namespace SEAL.NET.Services.Interfaces
 {
-    /// <summary>Admin mentor-assignment management (for <c>AdminMentorsController</c>).</summary>
+    /// <summary>
+    /// Admin read/remove access over mentor assignments (for <c>AdminMentorsController</c>).
+    /// Creating an assignment is leader-invite + mentor-accept only; admin cannot assign.
+    /// </summary>
     public interface IMentorAdminService
     {
-        Task<ServiceResult> GetAssignmentsAsync();
-        Task<ServiceResult> AssignMentorAsync(Guid actorUserId, AssignMentorRequest request);
+        Task<ServiceResult> GetAssignmentsAsync(Guid? eventId = null);
+        Task<ServiceResult> AssignMentorAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid teamId);
+        Task<ServiceResult> AssignMentorToCategoryAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid categoryId);
         Task<ServiceResult> DeactivateAssignmentAsync(Guid id);
     }
 }

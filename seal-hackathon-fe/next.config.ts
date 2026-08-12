@@ -10,7 +10,23 @@ const nextConfig: NextConfig = {
   devIndicators: {
     position: 'bottom-left',
   },
-
+  images: {
+    remotePatterns: [
+      {
+        protocol: 'https',
+        hostname: 'picsum.photos',
+      },
+      {
+        protocol: 'https',
+        hostname: 'images.unsplash.com',
+      },
+      {
+        protocol: 'http',
+        hostname: 'localhost',
+        port: '5000',
+      }
+    ],
+  },
 };
 
 export default nextConfig;

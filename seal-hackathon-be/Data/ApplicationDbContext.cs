@@ -1,12 +1,15 @@
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using SEAL.NET.Models.Entities;
+using SEAL.NET.Models.Enums;
 
 namespace SEAL.NET.Data
 {
-    public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid>, Guid>
+    public class ApplicationDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid>, Guid>,
+        IDataProtectionKeyContext
     {
         public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options) : base(options)
         {
@@ -29,6 +32,16 @@ namespace SEAL.NET.Data
         public DbSet<Prize> Prizes { get; set; }
         public DbSet<Document> Documents { get; set; }
         public DbSet<KickRequest> KickRequests { get; set; }
+        public DbSet<TeamChatMessage> TeamChatMessages { get; set; }
+        public DbSet<CriteriaTemplate> CriteriaTemplates { get; set; }
+        public DbSet<RoundStaffAssignment> RoundStaffAssignments { get; set; }
+
+        // The keys that sign password-reset and email-confirmation tokens. They used
+        // to be written to the container filesystem, which is discarded whenever the
+        // service restarts — and a free instance sleeps after fifteen idle minutes.
+        // Every restart invalidated every reset link already sitting in someone's
+        // inbox. Keeping them in the database outlives the container.
+        public DbSet<DataProtectionKey> DataProtectionKeys { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -74,6 +87,27 @@ namespace SEAL.NET.Data
                 .Property(u => u.DeveloperRole)
                 .HasConversion<string>()
                 .HasMaxLength(20);
+
+            // Stored as text like the other profile enums, so the value stays
+            // readable when the scoring dataset is exported for analysis.
+            builder.Entity<ApplicationUser>()
+                .Property(u => u.JudgeType)
+                .HasConversion<string>()
+                .HasMaxLength(20);
+
+            builder.Entity<Criteria>()
+                .Property(c => c.CriterionType)
+                .HasConversion<string>()
+                .HasMaxLength(20);
+
+            builder.Entity<CriteriaTemplate>()
+                .Property(c => c.CriterionType)
+                .HasConversion<string>()
+                .HasMaxLength(20);
+
+            builder.Entity<ApplicationUser>()
+                .Property(u => u.EmailNotificationsEnabled)
+                .HasDefaultValue(true);
 
             builder.Entity<IdentityRole<Guid>>().ToTable("Roles");
             builder.Entity<IdentityUserRole<Guid>>().ToTable("UserRoles");
@@ -230,10 +264,14 @@ namespace SEAL.NET.Data
                 .HasForeignKey(ti => ti.InviteeUserId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            // Mentoring is scoped to a round, so the same mentor may take the same
+            // team again in a later round. Postgres treats NULLs as distinct, which
+            // means this index does not stop a mentor being added to the same round
+            // twice before any team is picked — MentorAdminService checks for that.
             builder.Entity<MentorAssignment>()
-                .HasIndex(ma => new { ma.MentorUserId, ma.TeamId })
+                .HasIndex(ma => new { ma.RoundId, ma.TeamId })
                 .IsUnique()
-                .HasFilter("\"IsActive\" = TRUE");
+                .HasFilter("\"IsActive\" = TRUE AND \"TeamId\" IS NOT NULL");
 
             builder.Entity<MentorAssignment>()
                 .HasOne(ma => ma.Mentor)
@@ -251,6 +289,35 @@ namespace SEAL.NET.Data
                 .HasOne(ma => ma.Team)
                 .WithMany()
                 .HasForeignKey(ma => ma.TeamId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            builder.Entity<MentorAssignment>()
+                .HasOne(ma => ma.Round)
+                .WithMany()
+                .HasForeignKey(ma => ma.RoundId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            builder.Entity<RoundStaffAssignment>()
+                .HasIndex(a => new { a.UserId, a.RoundId, a.Role })
+                .IsUnique()
+                .HasFilter("\"IsActive\" = TRUE");
+
+            builder.Entity<RoundStaffAssignment>()
+                .HasOne(a => a.Round)
+                .WithMany()
+                .HasForeignKey(a => a.RoundId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            builder.Entity<RoundStaffAssignment>()
+                .HasOne(a => a.User)
+                .WithMany()
+                .HasForeignKey(a => a.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            builder.Entity<RoundStaffAssignment>()
+                .HasOne(a => a.AssignedBy)
+                .WithMany()
+                .HasForeignKey(a => a.AssignedByUserId)
                 .OnDelete(DeleteBehavior.Restrict);
 
             builder.Entity<Prize>()
@@ -282,6 +349,41 @@ namespace SEAL.NET.Data
                 .WithMany()
                 .HasForeignKey(ja => ja.TeamId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            builder.Entity<TeamChatMessage>()
+                .HasOne(tc => tc.Team)
+                .WithMany()
+                .HasForeignKey(tc => tc.TeamId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            builder.Entity<TeamChatMessage>()
+                .HasOne(tc => tc.Sender)
+                .WithMany()
+                .HasForeignKey(tc => tc.SenderId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            builder.Entity<TeamChatMessage>()
+                .HasOne(tc => tc.AttachedDocument)
+                .WithMany()
+                .HasForeignKey(tc => tc.DocumentId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            // Equality column first, then the range/sort column — the shape
+            // TeamChatService.GetMessagesAsync asks for:
+            //   WHERE TeamId = ? AND SentAt < ?  ORDER BY SentAt DESC  LIMIT 50
+            // The foreign-key index on TeamId alone makes Postgres read the whole
+            // thread and sort it to return one page. The chat panel polls every four
+            // seconds, so that sort was running constantly for every open thread.
+            builder.Entity<TeamChatMessage>()
+                .HasIndex(tc => new { tc.TeamId, tc.SentAt });
+
+            // Same shape: the notification bell reads one user's newest first.
+            builder.Entity<Notification>()
+                .HasIndex(n => new { n.UserId, n.CreatedAt });
+
+            // Audit logs are only ever read newest-first, and the table only grows.
+            builder.Entity<AuditLog>()
+                .HasIndex(a => a.CreatedAt);
         }
     }
 }

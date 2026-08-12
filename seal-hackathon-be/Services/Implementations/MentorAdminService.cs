@@ -1,8 +1,8 @@
-using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Team;
 using SEAL.NET.Models.Entities;
+using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
 
@@ -11,25 +11,24 @@ namespace SEAL.NET.Services.Implementations
     public class MentorAdminService : IMentorAdminService
     {
         private readonly ApplicationDbContext _context;
-        private readonly UserManager<ApplicationUser> _userManager;
-        private readonly INotificationService _notificationService;
 
-        public MentorAdminService(
-            ApplicationDbContext context,
-            UserManager<ApplicationUser> userManager,
-            INotificationService notificationService)
+        public MentorAdminService(ApplicationDbContext context)
         {
             _context = context;
-            _userManager = userManager;
-            _notificationService = notificationService;
         }
 
-        public async Task<ServiceResult> GetAssignmentsAsync()
+        public async Task<ServiceResult> GetAssignmentsAsync(Guid? eventId = null)
         {
             var assignments = await _context.MentorAssignments
                 .Include(ma => ma.Mentor)
-                .Include(ma => ma.Team)
+                .Include(ma => ma.Team).ThenInclude(t => t!.Category)
+                .Include(ma => ma.Round)
                 .Include(ma => ma.AssignedBy)
+                // A round-level row has no team yet, so the event has to be reachable
+                // through the round as well as through the team.
+                .Where(ma => eventId == null
+                    || (ma.Team != null && ma.Team.Category.EventId == eventId)
+                    || (ma.Round != null && ma.Round.EventId == eventId))
                 .OrderByDescending(ma => ma.AssignedAt)
                 .Select(ma => new MentorAssignmentResponseDto
                 {
@@ -37,100 +36,185 @@ namespace SEAL.NET.Services.Implementations
                     MentorUserId = ma.MentorUserId,
                     MentorName = ma.Mentor.FullName,
                     MentorEmail = ma.Mentor.Email ?? string.Empty,
+                    RoundId = ma.RoundId,
+                    RoundName = ma.Round != null ? ma.Round.RoundName : null,
                     TeamId = ma.TeamId,
-                    TeamName = ma.Team.TeamName,
+                    TeamName = ma.Team != null ? ma.Team.TeamName : null,
                     AssignedByName = ma.AssignedBy != null ? ma.AssignedBy.FullName : "System",
                     AssignedAt = ma.AssignedAt,
-                    IsActive = ma.IsActive
+                    IsActive = ma.IsActive,
+                    Status = ma.Status.ToString()
                 })
                 .ToListAsync();
 
             return ServiceResult.Ok(assignments);
         }
 
-        public async Task<ServiceResult> AssignMentorAsync(Guid actorUserId, AssignMentorRequest request)
+        /// <summary>
+        /// Points a mentor already on the round's roster at one of its teams. This is
+        /// the row that actually grants access to the team's chat and documents;
+        /// getting onto the roster in the first place is RoundStaffService's job.
+        /// </summary>
+        public async Task<ServiceResult> AssignMentorAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid teamId)
         {
-            var mentor = await _userManager.FindByIdAsync(request.MentorUserId.ToString());
-            if (mentor == null)
-                return ServiceResult.NotFound("Mentor user not found.");
-
-            if (!mentor.IsApproved)
-                return ServiceResult.BadRequest("This mentor's account is disabled or not allowed to access.");
-
-            var isMentor = await _userManager.IsInRoleAsync(mentor, "Mentor");
-            if (!isMentor)
-                return ServiceResult.BadRequest("Selected user does not have the Mentor role.");
+            var round = await _context.Rounds.FirstOrDefaultAsync(r => r.RoundId == roundId);
+            if (round == null)
+                return ServiceResult.NotFound("Round not found.");
 
             var team = await _context.Teams
-                .Include(t => t.Members)
-                .FirstOrDefaultAsync(t => t.TeamId == request.TeamId);
-
+                .Include(t => t.Category)
+                .FirstOrDefaultAsync(t => t.TeamId == teamId);
             if (team == null)
                 return ServiceResult.NotFound("Team not found.");
 
-            var duplicate = await _context.MentorAssignments
-                .AnyAsync(ma => ma.MentorUserId == request.MentorUserId && ma.TeamId == request.TeamId && ma.IsActive);
+            if (team.Category!.EventId != round.EventId)
+                return ServiceResult.BadRequest("That team does not compete in the same event as the round.");
 
-            if (duplicate)
-                return ServiceResult.BadRequest("This mentor is already actively assigned to this team.");
+            if (team.CurrentRoundId != roundId)
+                return ServiceResult.BadRequest("That team is not active in the selected round.");
 
-            // Deactivate any existing active mentor assignments for this team
-            var activeAssignments = await _context.MentorAssignments
-                .Where(ma => ma.TeamId == request.TeamId && ma.IsActive)
+            var isOnRoster = await _context.RoundStaffAssignments.AnyAsync(a =>
+                a.UserId == mentorUserId && a.RoundId == roundId && a.Role == RoundStaffRole.Mentor && a.IsActive);
+            if (!isOnRoster)
+                return ServiceResult.BadRequest("Add this mentor to the selected round roster before assigning a team.");
+
+            var mentor = await _context.Users.FirstOrDefaultAsync(u => u.Id == mentorUserId);
+            if (mentor == null)
+                return ServiceResult.NotFound("Mentor user not found.");
+
+            // One mentor per team per round. An earlier round keeps whatever mentor it
+            // had, which is the whole point of scoping these to a round.
+            var supersededOnThisRound = await _context.MentorAssignments
+                .Where(ma => ma.TeamId == teamId
+                    && ma.RoundId == roundId
+                    && (ma.IsActive || ma.Status == InvitationStatus.Pending))
                 .ToListAsync();
 
-            foreach (var ma in activeAssignments)
+            foreach (var existing in supersededOnThisRound)
             {
-                ma.IsActive = false;
-                try
-                {
-                    await _notificationService.CreateAsync(
-                        ma.MentorUserId,
-                        "Mentor Unassigned",
-                        $"You have been unassigned from mentoring team {team.TeamName}.",
-                        "team"
-                    );
-                }
-                catch { }
+                if (existing.MentorUserId == mentorUserId && existing.IsActive)
+                    return ServiceResult.OkMessage("That mentor already covers this team in this round.");
+
+                existing.IsActive = false;
+                existing.Status = InvitationStatus.Cancelled;
             }
 
-            var assignment = new MentorAssignment
+            _context.MentorAssignments.Add(new MentorAssignment
             {
-                MentorUserId = request.MentorUserId,
-                TeamId = request.TeamId,
-                AssignedByUserId = actorUserId,
+                RoundId = roundId,
+                TeamId = teamId,
+                MentorUserId = mentorUserId,
+                AssignedByUserId = adminUserId,
+                Status = InvitationStatus.Accepted,
                 IsActive = true,
                 AssignedAt = DateTime.UtcNow
-            };
+            });
 
-            _context.MentorAssignments.Add(assignment);
+            await _context.SaveChangesAsync();
+            return ServiceResult.OkMessage("Mentor assigned to team successfully.");
+        }
+
+
+        /// <summary>
+        /// Assigns a mentor to a whole Track (Category), which is how the brief
+        /// describes mentor allocation.
+        ///
+        /// This materialises one team-level assignment per team currently in the
+        /// category rather than introducing a second kind of assignment record.
+        /// Every existing reader — the mentor's team list, chat permissions,
+        /// document scoping, the conflict-of-interest check — keeps working off the
+        /// one model it already understands.
+        ///
+        /// It is a snapshot: teams that register for the category afterwards are not
+        /// picked up automatically, so the organiser applies it again. The result
+        /// message reports how many teams were covered.
+        /// </summary>
+        public async Task<ServiceResult> AssignMentorToCategoryAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid categoryId)
+        {
+            var round = await _context.Rounds.FirstOrDefaultAsync(r => r.RoundId == roundId);
+            if (round == null)
+                return ServiceResult.NotFound("Round not found.");
+
+            var category = await _context.Categories.FirstOrDefaultAsync(c => c.CategoryId == categoryId);
+            if (category == null)
+                return ServiceResult.NotFound("Category not found.");
+
+            if (category.EventId != round.EventId)
+                return ServiceResult.BadRequest("That track belongs to a different event than the round.");
+
+            var isOnRoster = await _context.RoundStaffAssignments.AnyAsync(a =>
+                a.UserId == mentorUserId && a.RoundId == roundId && a.Role == RoundStaffRole.Mentor && a.IsActive);
+            if (!isOnRoster)
+                return ServiceResult.BadRequest("Add this mentor to the selected round roster before assigning teams.");
+
+            var mentor = await _context.Users.FirstOrDefaultAsync(u => u.Id == mentorUserId);
+            if (mentor == null)
+                return ServiceResult.NotFound("Mentor user not found.");
+
+            var teamIds = await _context.Teams
+                .Where(t => t.CategoryId == categoryId && t.CurrentRoundId == roundId)
+                .Select(t => t.TeamId)
+                .ToListAsync();
+
+            if (teamIds.Count == 0)
+                return ServiceResult.BadRequest("This category has no teams yet.");
+
+            // A judge already scoring a team in this category must not become its
+            // mentor — that is the same conflict, arrived at from the other side.
+            var conflicting = await _context.JudgeAssignments
+                .Where(a => a.JudgeId == mentorUserId && a.CategoryId == categoryId)
+                .AnyAsync();
+
+            if (conflicting)
+                return ServiceResult.BadRequest(
+                    "This person is assigned to judge in this category and cannot also mentor it.");
+
+            // Scoped to this round: whoever mentored these teams in an earlier round
+            // keeps that record, which is the point of scoping them to rounds at all.
+            var existing = await _context.MentorAssignments
+                .Where(ma => ma.TeamId != null
+                    && ma.RoundId == roundId
+                    && teamIds.Contains(ma.TeamId.Value)
+                    && (ma.IsActive || ma.Status == InvitationStatus.Pending))
+                .ToListAsync();
+
+            var added = 0;
+            foreach (var teamId in teamIds)
+            {
+                // Already mentoring this team: leave the record alone rather than
+                // cancelling and recreating it.
+                if (existing.Any(ma => ma.TeamId == teamId && ma.MentorUserId == mentorUserId && ma.IsActive))
+                    continue;
+
+                foreach (var superseded in existing.Where(ma => ma.TeamId == teamId))
+                {
+                    superseded.IsActive = false;
+                    superseded.Status = InvitationStatus.Cancelled;
+                }
+
+                _context.MentorAssignments.Add(new MentorAssignment
+                {
+                    RoundId = roundId,
+                    TeamId = teamId,
+                    MentorUserId = mentorUserId,
+                    AssignedByUserId = adminUserId,
+                    Status = InvitationStatus.Accepted,
+                    IsActive = true,
+                    AssignedAt = DateTime.UtcNow
+                });
+                added++;
+            }
+
             await _context.SaveChangesAsync();
 
-            // Notify mentor
-            try
+            return ServiceResult.Ok(new
             {
-                await _notificationService.CreateAsync(
-                    mentor.Id,
-                    "Mentor Assignment",
-                    $"You have been assigned to mentor team {team.TeamName}.",
-                    "team"
-                );
-            }
-            catch { }
-
-            // Notify team leader
-            try
-            {
-                await _notificationService.CreateAsync(
-                    team.LeaderId,
-                    "Mentor Assigned",
-                    $"{mentor.FullName} has been assigned as your team's mentor.",
-                    "team"
-                );
-            }
-            catch { }
-
-            return ServiceResult.OkMessage("Mentor assigned successfully.");
+                message = added == 0
+                    ? $"Already mentoring every team in {category.CategoryName}."
+                    : $"Assigned as mentor to {added} of {teamIds.Count} teams in {category.CategoryName}.",
+                teamsCovered = added,
+                teamsInCategory = teamIds.Count
+            });
         }
 
         public async Task<ServiceResult> DeactivateAssignmentAsync(Guid id)
@@ -143,6 +227,7 @@ namespace SEAL.NET.Services.Implementations
                 return ServiceResult.BadRequest("Assignment is already inactive.");
 
             assignment.IsActive = false;
+            assignment.Status = InvitationStatus.Cancelled;
             await _context.SaveChangesAsync();
 
             return ServiceResult.OkMessage("Assignment deactivated successfully.");

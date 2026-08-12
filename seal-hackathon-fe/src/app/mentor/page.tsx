@@ -1,25 +1,8 @@
-import Link from "next/link";
-import { Users } from "lucide-react";
+import { redirect } from "next/navigation";
 
-export default function MentorDashboardPage() {
-  return (
-    <div>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Mentor Dashboard</h1>
-          <p className="page-subtitle">Welcome back! Manage your assigned teams and reviews.</p>
-        </div>
-      </div>
-
-      <div className="grid-3" style={{ marginBottom: "2rem" }}>
-        <Link href="/mentor/teams" className="stat-card" style={{ textDecoration: 'none' }}>
-          <div className="stat-icon" style={{ background: "rgba(99,102,241,0.15)", color: "var(--color-primary)" }}><Users size={24} /></div>
-          <div>
-            <div className="stat-value">My Teams</div>
-            <div className="stat-label">View and review assigned teams</div>
-          </div>
-        </Link>
-      </div>
-    </div>
-  );
+// The mentor portal was folded into the dashboard so that someone holding both
+// Mentor and Judge sees one sidebar instead of two. Kept as a redirect because
+// this was a mentor's landing page and will be sitting in bookmarks.
+export default function MentorPortalRedirect() {
+  redirect("/dashboard/mentor");
 }

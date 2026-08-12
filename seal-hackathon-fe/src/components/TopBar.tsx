@@ -1,6 +1,8 @@
 "use client";
+/* eslint-disable @next/next/no-img-element */
 
-import { useState, useRef, useEffect, useContext, useCallback } from "react";
+import { useState, useRef, useEffect, useContext } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Search, Bell, Menu, Sun, Moon, ChevronDown, Settings, User, LogOut, Languages } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { App, Dropdown } from "antd";
@@ -8,7 +10,7 @@ import Link from "next/link";
 import styles from "./TopBar.module.css";
 import { ThemeContext } from "./ThemeProvider";
 import { useAuth } from "./AuthProvider";
-import { apiRequest } from "@/lib/api";
+import { apiRequest, resolveApiUrl } from "@/lib/api";
 import { ALL_LANGUAGES } from "@/lib/languages";
 
 interface TopBarProps {
@@ -32,15 +34,25 @@ export default function TopBar({ onMenuToggle, sidebarCollapsed }: TopBarProps) 
   const { user: currentUser, logout } = useAuth();
   const [notifOpen, setNotifOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
-  const [avatar, setAvatar] = useState<string | null>(null);
+  // Avatar comes from /Auth/me (server truth); AuthProvider.refresh() after
+  // an upload re-renders this with the new URL — no client storage involved.
+  const avatar = currentUser ? resolveApiUrl(currentUser.avatarUrl) : null;
   const [themeIconMounted, setThemeIconMounted] = useState(false);
-  useEffect(() => setThemeIconMounted(true), []);
+  useEffect(() => {
+    const timer = setTimeout(() => setThemeIconMounted(true), 0);
+    return () => clearTimeout(timer);
+  }, []);
   const notifRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<{ type: string; title: string; link: string }[]>([]);
   const searchRef = useRef<HTMLDivElement>(null);
-  const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+  // Shares the ["notifications"] cache with the notifications page, so marking
+  // items read there refreshes this badge automatically (same query key).
+  const { data: notifications = [], refetch: loadNotifications } = useQuery({
+    queryKey: ["notifications"],
+    queryFn: () => apiRequest<NotificationDto[]>("/notifications"),
+  });
   const [language, setLanguage] = useState("en");
   const unreadCount = notifications.filter((n) => !n.isRead).length;
   const searchEventsRef = useRef<{ eventId: string; eventName: string }[] | null>(null);
@@ -84,22 +96,6 @@ export default function TopBar({ onMenuToggle, sidebarCollapsed }: TopBarProps) 
     },
   }));
 
-  const loadNotifications = useCallback(async () => {
-    try {
-      setNotifications(await apiRequest<NotificationDto[]>("/notifications"));
-    } catch {
-      setNotifications([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!currentUser) {
-      setAvatar(null);
-      return;
-    }
-    setAvatar(localStorage.getItem(`avatar_${currentUser.email}`));
-  }, [currentUser]);
-
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) setNotifOpen(false);
@@ -108,20 +104,10 @@ export default function TopBar({ onMenuToggle, sidebarCollapsed }: TopBarProps) 
     };
 
     document.addEventListener("mousedown", handleClickOutside);
-    const id = window.setTimeout(() => {
-      void loadNotifications();
-    }, 0);
-
-    const intervalId = setInterval(() => {
-      void loadNotifications();
-    }, 15000);
-
     return () => {
-      window.clearTimeout(id);
-      clearInterval(intervalId);
       document.removeEventListener("mousedown", handleClickOutside);
     };
-  }, [loadNotifications]);
+  }, []);
 
   const markAllRead = async () => {
     try {
@@ -285,9 +271,7 @@ export default function TopBar({ onMenuToggle, sidebarCollapsed }: TopBarProps) 
             {avatar ? (
               <img src={avatar} alt="Avatar" style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover" }} />
             ) : (
-              <div className="avatar-placeholder" style={{ width: 32, height: 32, fontSize: "0.8rem", textTransform: "uppercase" }}>
-                {currentUser.name?.charAt(0) || "U"}
-              </div>
+              <img src="/images/user_avatar.png" alt="Avatar Placeholder" style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover", border: '1px solid rgba(255,255,255,0.1)' }} />
             )}
             <div className={styles.userInfo}>
               <span className={styles.userName}>{currentUser.name || "User"}</span>

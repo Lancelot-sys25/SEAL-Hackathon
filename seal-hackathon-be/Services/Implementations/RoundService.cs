@@ -38,8 +38,20 @@ namespace SEAL.NET.Services.Implementations
                     r.MaxTeamsAdvancing,
                     HasSubmissions = r.Submissions.Any(),
                     r.EventId,
+                    r.PassThreshold,
+                    r.IsCompleted,
+                    r.IsCalibration,
                     r.PromptDocumentId,
-                    PromptFileName = r.PromptDocument != null ? r.PromptDocument.FileName : null
+                    PromptFileName = r.PromptDocument != null ? r.PromptDocument.FileName : null,
+                    criteria = r.CriteriaList.Select(c => new
+                    {
+                        c.CriteriaId,
+                        c.CriteriaName,
+                        c.Description,
+                        c.Weight,
+                        c.MaxScore,
+                        criterionType = c.CriterionType.ToString()
+                    }).ToList()
                 })
                 .ToListAsync();
 
@@ -60,6 +72,9 @@ namespace SEAL.NET.Services.Implementations
                     r.MaxTeamsAdvancing,
                     HasSubmissions = r.Submissions.Any(),
                     r.EventId,
+                    r.PassThreshold,
+                    r.IsCompleted,
+                    r.IsCalibration,
                     r.PromptDocumentId,
                     PromptFileName = r.PromptDocument != null ? r.PromptDocument.FileName : null
                 })
@@ -95,18 +110,41 @@ namespace SEAL.NET.Services.Implementations
                 SubmissionDeadline = request.SubmissionDeadline,
                 RoundOrder = request.RoundOrder,
                 MaxTeamsAdvancing = request.MaxTeamsAdvancing,
+                PassThreshold = request.PassThreshold,
+                IsCalibration = request.IsCalibration,
                 PromptDocumentId = request.PromptDocumentId
             };
 
             _context.Rounds.Add(round);
             await _context.SaveChangesAsync();
 
+            // A team takes its starting round when it registers, so a team that
+            // signed up before this event had any rounds got none, and nothing ever
+            // went back for it. Such a team can never be given a mentor or make a
+            // submission — both match on CurrentRoundId — with nothing on screen
+            // saying why. Placing them in the event's lowest-order round heals that
+            // the same way whichever round is being added, and never pushes a team
+            // past a round it has not competed in.
+            var openingRound = await _context.Rounds
+                .Where(r => r.EventId == eventId)
+                .OrderBy(r => r.RoundOrder)
+                .Select(r => new { r.RoundId, r.RoundName })
+                .FirstAsync();
+
+            var adopted = await _context.Teams
+                .Where(t => t.CurrentRoundId == null && t.Category.EventId == eventId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.CurrentRoundId, openingRound.RoundId));
+
             return ServiceResult.Created(
                 "GetRoundById",
                 new { eventId, roundId = round.RoundId },
                 new
                 {
-                    message = "Round created successfully.",
+                    // Names the round they landed in, which is not necessarily the
+                    // one just created.
+                    message = adopted == 0
+                        ? "Round created successfully."
+                        : $"Round created successfully. {adopted} team(s) registered earlier were placed in {openingRound.RoundName}.",
                     round.RoundId
                 });
         }
@@ -149,6 +187,8 @@ namespace SEAL.NET.Services.Implementations
             round.SubmissionDeadline = request.SubmissionDeadline;
             round.RoundOrder = request.RoundOrder;
             round.MaxTeamsAdvancing = request.MaxTeamsAdvancing;
+            round.PassThreshold = request.PassThreshold;
+            round.IsCalibration = request.IsCalibration;
             round.PromptDocumentId = request.PromptDocumentId;
 
             await _context.SaveChangesAsync();
@@ -165,6 +205,12 @@ namespace SEAL.NET.Services.Implementations
             if (round == null)
                 return ServiceResult.NotFound("Round not found.");
 
+            // Retrying connections mean EF refuses a transaction opened by hand: a
+            // retry has to replay the whole unit, not resume half of one. Every step
+            // below is a filtered delete, so replaying after a rollback is safe.
+            var strategy = _context.Database.CreateExecutionStrategy();
+            await strategy.ExecuteAsync(async () =>
+            {
             await using var transaction = await _context.Database.BeginTransactionAsync();
 
             await _context.Scores
@@ -187,6 +233,7 @@ namespace SEAL.NET.Services.Implementations
                 .ExecuteDeleteAsync();
 
             await transaction.CommitAsync();
+            });
 
             return ServiceResult.OkMessage("Round deleted successfully.");
         }
@@ -199,16 +246,26 @@ namespace SEAL.NET.Services.Implementations
             if (currentRound == null)
                 return ServiceResult.NotFound("Round not found.");
 
+            // Idempotency guard: once the event is Completed, advancing again would
+            // recompute ranks and re-fire notifications. Reject early.
+            var hostEvent = await _context.Events.FindAsync(currentRound.EventId);
+            if (hostEvent != null && hostEvent.Status == EventStatus.Completed)
+                return ServiceResult.BadRequest("This event has already been completed.");
+
             var nextRound = await _context.Rounds
                 .Where(r => r.EventId == currentRound.EventId &&
-                            r.RoundOrder > currentRound.RoundOrder)
+                            r.RoundOrder > currentRound.RoundOrder &&
+                            // Never advance teams into a practice round.
+                            !r.IsCalibration)
                 .OrderBy(r => r.RoundOrder)
                 .FirstOrDefaultAsync();
 
             if (nextRound == null)
             {
                 var allRounds = await _context.Rounds
-                    .Where(r => r.EventId == currentRound.EventId)
+                    // Calibration rounds are practice; averaging them in would drag
+                    // every team's final score toward their warm-up performance.
+                    .Where(r => r.EventId == currentRound.EventId && !r.IsCalibration)
                     .ToListAsync();
 
                 var finalTeams = await _context.Teams
@@ -223,12 +280,20 @@ namespace SEAL.NET.Services.Implementations
                     .ToListAsync();
 
                 if (!finalTeams.Any())
-                    return ServiceResult.BadRequest("No active teams found for the final round.");
+                    return ServiceResult.BadRequest("No active teams found for the final round (they may have already been processed).");
 
                 var eventPrizes = await _context.Prizes
                     .Where(p => p.EventId == currentRound.EventId)
                     .OrderBy(p => p.Rank)
                     .ToListAsync();
+
+                // Same pass rule the intermediate rounds use. Without it the final
+                // round only ranked teams and left every one of them Approved, so a
+                // team that finished below the bar was never marked Eliminated.
+                var finalCriteriaWeightSum = await _context.Criteria
+                    .Where(c => c.RoundId == roundId)
+                    .SumAsync(c => (decimal?)c.Weight) ?? 0m;
+                var finalThreshold = currentRound.PassThreshold ?? (finalCriteriaWeightSum * 0.4m);
 
                 var groupedByFinalCategory = finalTeams.GroupBy(t => t.CategoryId);
                 var finalResults = new List<object>();
@@ -274,12 +339,17 @@ namespace SEAL.NET.Services.Implementations
                         int rank = i + 1;
                         item.Team.FinalRank = rank;
 
-                        var matchedPrize = eventPrizes.FirstOrDefault(p =>
+                        // Ranking alone is not a pass. A team below the threshold is
+                        // eliminated and takes neither the prize nor the Champion title,
+                        // even when it happens to top a category where everyone failed.
+                        var passedFinal = item.TotalScore >= finalThreshold;
+
+                        var matchedPrize = !passedFinal ? null : eventPrizes.FirstOrDefault(p =>
                             p.Rank == rank &&
                             !string.IsNullOrEmpty(p.Track) &&
                             p.Track.Equals(item.CategoryName, StringComparison.OrdinalIgnoreCase));
 
-                        if (matchedPrize == null)
+                        if (passedFinal && matchedPrize == null)
                         {
                             matchedPrize = eventPrizes.FirstOrDefault(p =>
                                 p.Rank == rank &&
@@ -291,7 +361,17 @@ namespace SEAL.NET.Services.Implementations
                             item.Team.FinalPrize = $"{matchedPrize.Title} ({matchedPrize.Amount})";
                         }
 
-                        if (rank == 1)
+                        if (!passedFinal)
+                        {
+                            item.Team.Status = TeamStatus.Eliminated;
+                            // Mirrors the intermediate-round wording, and asks the same
+                            // question it does: was anything submitted for THIS round.
+                            item.Team.EliminationReason = item.Team.Submissions.Any(s => s.RoundId == roundId)
+                                ? $"Eliminated because score was below the pass threshold ({finalThreshold:F1})."
+                                : "Eliminated because no project was submitted.";
+                            item.Team.EliminatedAt = DateTime.UtcNow;
+                        }
+                        else if (rank == 1)
                         {
                             item.Team.Status = TeamStatus.Champion;
                         }
@@ -309,7 +389,9 @@ namespace SEAL.NET.Services.Implementations
                         var memberIds = item.Team.Members.Select(m => m.UserId).ToList();
                         if (memberIds.Any())
                         {
-                          var notificationMessage = matchedPrize != null
+                          var notificationMessage = !passedFinal
+                            ? $"Your team {item.Team.TeamName} did not pass the final round of the {item.CategoryName} track. A score of {finalThreshold:F1} was required."
+                            : matchedPrize != null
                             ? $"Congratulations! Your team {item.Team.TeamName} finished in the Top {rank} of the {item.CategoryName} track. You have won the prize: {matchedPrize.Title} worth {matchedPrize.Amount}."
                             : $"Your team {item.Team.TeamName} has completed the competition in the Top {rank} of the {item.CategoryName} track.";
                             
@@ -327,6 +409,7 @@ namespace SEAL.NET.Services.Implementations
                 {
                     eventItem.Status = EventStatus.Completed;
                 }
+                currentRound.IsCompleted = true;
 
                 await _context.SaveChangesAsync();
 
@@ -350,7 +433,16 @@ namespace SEAL.NET.Services.Implementations
                 .ToListAsync();
 
             if (!teams.Any())
-                return ServiceResult.BadRequest("No active teams found for this round.");
+                return ServiceResult.BadRequest("No active teams found for this round (they may have already been advanced or eliminated).");
+
+            // Threshold to be considered "passing". When the round has an explicit
+            // PassThreshold we use it; otherwise we derive it from the criteria
+            // weights (40% of the weight total). For rounds whose weights sum to 100
+            // the derived value is 40, preserving the legacy hard-coded behavior.
+            var criteriaWeightSum = await _context.Criteria
+                .Where(c => c.RoundId == roundId)
+                .SumAsync(c => (decimal?)c.Weight) ?? 0m;
+            var effectiveThreshold = currentRound.PassThreshold ?? (criteriaWeightSum * 0.4m);
 
             var groupedByCategory = teams
                 .GroupBy(t => t.CategoryId);
@@ -390,8 +482,8 @@ namespace SEAL.NET.Services.Implementations
                 var submittedTeams = rankedTeams.Where(x => x.Submitted).ToList();
                 var unsubmittedTeams = rankedTeams.Where(x => !x.Submitted).ToList();
 
-                var passingTeams = submittedTeams.Where(x => x.TotalScore >= 40m).ToList();
-                var failingTeams = submittedTeams.Where(x => x.TotalScore < 40m).ToList();
+                var passingTeams = submittedTeams.Where(x => x.TotalScore >= effectiveThreshold).ToList();
+                var failingTeams = submittedTeams.Where(x => x.TotalScore < effectiveThreshold).ToList();
 
                 var winners = currentRound.MaxTeamsAdvancing > 0
                     ? passingTeams.Take(currentRound.MaxTeamsAdvancing).ToList()
@@ -432,9 +524,9 @@ namespace SEAL.NET.Services.Implementations
                     {
                         item.Team.EliminationReason = "Eliminated because no project was submitted.";
                     }
-                    else if (item.TotalScore < 40m)
+                    else if (item.TotalScore < effectiveThreshold)
                     {
-                        item.Team.EliminationReason = "Eliminated because score was below 40.";
+                        item.Team.EliminationReason = $"Eliminated because score was below the pass threshold ({effectiveThreshold:F1}).";
                     }
                     else
                     {
@@ -455,8 +547,8 @@ namespace SEAL.NET.Services.Implementations
                     {
                         var reasonMsg = !item.Submitted
                             ? "no project was submitted before the deadline"
-                            : (item.TotalScore < 40m
-                                ? $"score was {item.TotalScore:F1} (minimum required: 40)"
+                            : (item.TotalScore < effectiveThreshold
+                                ? $"score was {item.TotalScore:F1} (minimum required: {effectiveThreshold:F1})"
                                 : $"team did not place in the top {currentRound.MaxTeamsAdvancing} based on scores (your score: {item.TotalScore:F1})");
 
                         await _notificationService.CreateForUsersAsync(
@@ -468,11 +560,38 @@ namespace SEAL.NET.Services.Implementations
                 }
             }
 
+            currentRound.IsCompleted = true;
             await _context.SaveChangesAsync();
+
+            // After advance, how many teams in the new round have no judge yet?
+            // A judge can be assigned per-team (TeamId != null) or category-wide
+            // (TeamId == null) — both cover a team. We surface this count so the
+            // admin UI can prompt "N teams have no judge for {nextRound} yet."
+            var teamsInNextRound = await _context.Teams
+                .Where(t => t.CurrentRoundId == nextRound.RoundId && t.Status == TeamStatus.Approved)
+                .Select(t => new { t.TeamId, t.CategoryId })
+                .ToListAsync();
+
+            var categoryWideJudgedCategories = await _context.JudgeAssignments
+                .Where(ja => ja.RoundId == nextRound.RoundId && ja.TeamId == null)
+                .Select(ja => ja.CategoryId)
+                .Distinct()
+                .ToListAsync();
+
+            var perTeamJudgedTeamIds = await _context.JudgeAssignments
+                .Where(ja => ja.RoundId == nextRound.RoundId && ja.TeamId != null)
+                .Select(ja => ja.TeamId!.Value)
+                .Distinct()
+                .ToListAsync();
+
+            var teamsNeedingJudges = teamsInNextRound
+                .Where(t => !categoryWideJudgedCategories.Contains(t.CategoryId) &&
+                            !perTeamJudgedTeamIds.Contains(t.TeamId))
+                .Count();
 
             var successMessage = currentRound.MaxTeamsAdvancing > 0
                 ? $"Round advanced successfully. Selected the top {currentRound.MaxTeamsAdvancing} teams based on scores."
-                : "Round advanced successfully based on score threshold (>= 40).";
+                : $"Round advanced successfully based on pass threshold (>= {effectiveThreshold:F1}).";
 
             return ServiceResult.Ok(new
             {
@@ -487,6 +606,7 @@ namespace SEAL.NET.Services.Implementations
                     nextRound.RoundId,
                     nextRound.RoundName
                 },
+                teamsNeedingJudges,
                 advancedTeams,
                 eliminatedTeams
             });

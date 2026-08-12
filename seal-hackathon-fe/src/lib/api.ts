@@ -20,6 +20,7 @@ export type CurrentUser = {
   developerRole?: string | null;
   programmingLanguages?: string[];
   requestedRole?: string | null;
+  avatarUrl?: string | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -80,6 +81,20 @@ async function parseResponse<T>(response: Response): Promise<T> {
     } else if (isRecord(data)) {
       if (typeof data.message === "string") {
         message = data.message;
+      } else if (isRecord(data.errors)) {
+        const errorMsgs: string[] = [];
+        for (const [key, val] of Object.entries(data.errors)) {
+          if (Array.isArray(val)) {
+            errorMsgs.push(`${key}: ${val.join(", ")}`);
+          } else if (typeof val === "string") {
+            errorMsgs.push(`${key}: ${val}`);
+          }
+        }
+        if (errorMsgs.length > 0) {
+          message = errorMsgs.join(" | ");
+        } else if (typeof data.title === "string") {
+          message = data.title;
+        }
       } else if (typeof data.title === "string") {
         message = data.title;
       }
@@ -156,7 +171,13 @@ export async function apiDownload(path: string): Promise<Blob> {
   return response.blob();
 }
 
-export function toCurrentUser(user: {
+export function resolveApiUrl(path?: string | null): string | null {
+  if (!path) return null;
+  if (/^https?:\/\//i.test(path) || path.startsWith("data:")) return path;
+  return `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+function toCurrentUser(user: {
   id: string;
   fullName?: string;
   name?: string;
@@ -170,6 +191,7 @@ export function toCurrentUser(user: {
   developerRole?: string | null;
   programmingLanguages?: string[];
   requestedRole?: string | null;
+  avatarUrl?: string | null;
 }): CurrentUser {
   const roles = user.roles?.length ? user.roles : [user.role ?? "Member"];
   const fullName = user.fullName ?? user.name ?? user.email;
@@ -188,6 +210,7 @@ export function toCurrentUser(user: {
     developerRole: user.developerRole,
     programmingLanguages: user.programmingLanguages ?? [],
     requestedRole: user.requestedRole,
+    avatarUrl: user.avatarUrl,
   };
 }
 
@@ -209,6 +232,7 @@ export async function fetchCurrentUser() {
     developerRole?: string | null;
     programmingLanguages?: string[];
     requestedRole?: string | null;
+    avatarUrl?: string | null;
   }>("/Auth/me");
 
   return toCurrentUser(user);

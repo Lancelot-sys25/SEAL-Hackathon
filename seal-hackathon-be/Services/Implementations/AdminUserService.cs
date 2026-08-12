@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.User;
 using SEAL.NET.Models.Entities;
+using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
 
@@ -59,10 +60,21 @@ namespace SEAL.NET.Services.Implementations
                 .ToDictionary(g => g.Key, g => g.Select(x => x.Name!).ToList());
         }
 
-        public async Task<ServiceResult> GetUsersAsync()
+        // Callers page through results instead of loading the whole Users table;
+        // MaxPageSize mirrors the 200-row cap used for audit logs.
+        private const int MaxPageSize = 200;
+
+        private static (int Page, int PageSize) NormalizePaging(int page, int pageSize)
+            => (Math.Max(page, 1), Math.Clamp(pageSize, 1, MaxPageSize));
+
+        public async Task<ServiceResult> GetUsersAsync(int page, int pageSize)
         {
+            (page, pageSize) = NormalizePaging(page, pageSize);
+
             var users = await _userManager.Users
                 .OrderByDescending(u => u.CreatedAt)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
                 .ToListAsync();
 
             var roleMap = await GetRoleMapAsync(users.Select(u => u.Id));
@@ -77,17 +89,22 @@ namespace SEAL.NET.Services.Implementations
                 user.SchoolName,
                 user.IsApproved,
                 user.CreatedAt,
+                judgeType = user.JudgeType.ToString(),
                 roles = roleMap.TryGetValue(user.Id, out var r) ? r : new List<string>()
             }).ToList();
 
             return ServiceResult.Ok(result);
         }
 
-        public async Task<ServiceResult> GetPendingUsersAsync()
+        public async Task<ServiceResult> GetPendingUsersAsync(int page, int pageSize)
         {
+            (page, pageSize) = NormalizePaging(page, pageSize);
+
             var users = await _userManager.Users
                 .Where(u => !u.IsApproved)
                 .OrderByDescending(u => u.CreatedAt)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
                 .ToListAsync();
 
             var roleMap = await GetRoleMapAsync(users.Select(u => u.Id));
@@ -168,6 +185,38 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("User rejected successfully.");
         }
 
+        /// <summary>
+        /// Corrects a judge's Internal/Guest label. The two role-granting paths set
+        /// this automatically, but judges that predate the field — and the occasional
+        /// exception, such as an outside lecturer promoted through the request flow —
+        /// need an explicit override.
+        /// </summary>
+        public async Task<ServiceResult> UpdateJudgeTypeAsync(Guid? actorUserId, Guid userId, UpdateJudgeTypeRequest request)
+        {
+            var user = await _userManager.FindByIdAsync(userId.ToString());
+            if (user == null)
+                return ServiceResult.NotFound("User not found.");
+
+            if (!await _userManager.IsInRoleAsync(user, "Judge"))
+                return ServiceResult.BadRequest("Judge type only applies to users holding the Judge role.");
+
+            var previous = user.JudgeType;
+            user.JudgeType = request.JudgeType;
+
+            var result = await _userManager.UpdateAsync(user);
+            if (!result.Succeeded)
+                return ServiceResult.BadRequestBody(result.Errors);
+
+            await _auditLogService.LogAsync(
+                actorUserId,
+                "update_judge_type",
+                "User",
+                user.Id.ToString(),
+                $"Changed judge type for {user.Email} from {previous} to {request.JudgeType}.");
+
+            return ServiceResult.OkMessage("Judge type updated successfully.");
+        }
+
         public async Task<ServiceResult> UpdateUserRoleAsync(Guid? actorUserId, Guid userId, UpdateUserRoleRequest request)
         {
             if (!AllowedRoles.Contains(request.Role))
@@ -182,19 +231,37 @@ namespace SEAL.NET.Services.Implementations
                 await _roleManager.CreateAsync(new IdentityRole<Guid>(request.Role));
 
             var currentRoles = await _userManager.GetRolesAsync(user);
-
-            if (currentRoles.Any())
+            if ((request.Role == "Mentor" || request.Role == "Judge") && currentRoles.Any())
+            {
+                var participantRoles = currentRoles.Where(role => role is "Member" or "TeamLeader").ToList();
+                if (participantRoles.Any())
+                {
+                    var removeResult = await _userManager.RemoveFromRolesAsync(user, participantRoles);
+                    if (!removeResult.Succeeded)
+                        return ServiceResult.BadRequestBody(removeResult.Errors);
+                }
+            }
+            else if (currentRoles.Any())
             {
                 var removeResult = await _userManager.RemoveFromRolesAsync(user, currentRoles);
-
                 if (!removeResult.Succeeded)
                     return ServiceResult.BadRequestBody(removeResult.Errors);
             }
 
-            var addResult = await _userManager.AddToRoleAsync(user, request.Role);
+            var addResult = currentRoles.Contains(request.Role)
+                ? IdentityResult.Success
+                : await _userManager.AddToRoleAsync(user, request.Role);
 
             if (!addResult.Succeeded)
                 return ServiceResult.BadRequestBody(addResult.Errors);
+
+            // Same reasoning as the request-approval path: an admin promoting someone
+            // to Judge here is promoting a department member, not an invited guest.
+            if (request.Role == "Judge")
+            {
+                user.JudgeType = JudgeType.Internal;
+                await _userManager.UpdateAsync(user);
+            }
 
             // Invalidate the user's existing JWTs so the new role takes effect immediately
             // instead of lingering until the old token expires.
@@ -249,9 +316,11 @@ namespace SEAL.NET.Services.Implementations
                 Email = request.Email,
                 FullName = request.Name,
                 SchoolName = request.Company,
-                PlainPassword = tempPassword,
                 IsApproved = true,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = DateTime.UtcNow,
+                // This endpoint exists only to create invited outside judges, so the
+                // type is known here rather than guessed from the email domain later.
+                JudgeType = JudgeType.Guest
             };
 
             var result = await _userManager.CreateAsync(user, tempPassword);
@@ -322,24 +391,63 @@ namespace SEAL.NET.Services.Implementations
                 if (!await _roleManager.RoleExistsAsync(requestedRole))
                     await _roleManager.CreateAsync(new IdentityRole<Guid>(requestedRole));
 
-                var currentRoles = await _userManager.GetRolesAsync(user);
-                if (currentRoles.Any())
+                // UserManager writes go straight to the database, one call at a time.
+                // Without a transaction a failure between the strip and the grant would
+                // leave the account with NO roles at all — locked out of every portal —
+                // and an early return would keep that state. The transaction lets any
+                // failed step roll the whole role swap back.
+                // Retrying connections mean EF refuses a transaction opened by hand: a
+                // retry has to replay the whole role swap, not resume half of one. The
+                // rollback restores the original roles, so replaying lands on the same
+                // end state. A non-null result means the swap was rejected outright.
+                var strategy = _db.Database.CreateExecutionStrategy();
+                var failure = await strategy.ExecuteAsync(async () =>
                 {
-                    var removeResult = await _userManager.RemoveFromRolesAsync(user, currentRoles);
-                    if (!removeResult.Succeeded)
-                        return ServiceResult.BadRequestBody(removeResult.Errors);
-                }
+                    await using var tx = await _db.Database.BeginTransactionAsync();
 
-                var addResult = await _userManager.AddToRoleAsync(user, requestedRole);
-                if (!addResult.Succeeded)
-                    return ServiceResult.BadRequestBody(addResult.Errors);
+                    var currentRoles = await _userManager.GetRolesAsync(user);
+                    var participantRoles = currentRoles.Where(role => role is "Member" or "TeamLeader").ToList();
+                    if (participantRoles.Any())
+                    {
+                        var removeResult = await _userManager.RemoveFromRolesAsync(user, participantRoles);
+                        if (!removeResult.Succeeded)
+                        {
+                            await tx.RollbackAsync();
+                            return ServiceResult.BadRequestBody(removeResult.Errors);
+                        }
+                    }
 
-                user.RequestedRole = null;
-                var updateResult = await _userManager.UpdateAsync(user);
-                if (!updateResult.Succeeded)
-                    return ServiceResult.BadRequestBody(updateResult.Errors);
+                    var addResult = currentRoles.Contains(requestedRole)
+                        ? IdentityResult.Success
+                        : await _userManager.AddToRoleAsync(user, requestedRole);
+                    if (!addResult.Succeeded)
+                    {
+                        await tx.RollbackAsync();
+                        return ServiceResult.BadRequestBody(addResult.Errors);
+                    }
 
-                await _userManager.UpdateSecurityStampAsync(user);
+                    // Judges granted through the in-house request flow are department
+                    // people; invited outsiders come in via CreateGuestJudgeAsync
+                    // instead. An admin can correct the odd exception on the user record.
+                    if (requestedRole == "Judge")
+                        user.JudgeType = JudgeType.Internal;
+
+                    user.RequestedRole = null;
+                    var updateResult = await _userManager.UpdateAsync(user);
+                    if (!updateResult.Succeeded)
+                    {
+                        await tx.RollbackAsync();
+                        return ServiceResult.BadRequestBody(updateResult.Errors);
+                    }
+
+                    await _userManager.UpdateSecurityStampAsync(user);
+
+                    await tx.CommitAsync();
+                    return null;
+                });
+
+                if (failure != null)
+                    return failure;
 
                 await _notificationService.CreateAsync(
                     user.Id,

@@ -1,0 +1,160 @@
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.toolbar {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.eventSelect {
+  width: 260px;
+}
+
+.searchInput {
+  width: 250px;
+  border-radius: 20px;
+}
+
+.trackCard {
+  padding: 1.5rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.trackHeader {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.trackIconBox {
+  width: 48px;
+  height: 48px;
+  background: var(--color-surface-2);
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.trackTitle {
+  font-size: 1.1rem;
+  margin: 0;
+  font-weight: 700;
+}
+
+.categoryBadge {
+  margin-top: 4px;
+}
+
+.description {
+  color: var(--color-text-2);
+  font-size: 0.9rem;
+  flex-grow: 1;
+  margin-bottom: 1.5rem;
+}
+
+.meta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--color-text);
+  font-size: 0.85rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.metaItem {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.blueIcon {
+  color: #3b82f6;
+}
+
+.empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 3rem;
+  color: var(--color-text-3);
+}
+
+.criteriaSection {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-border-2);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.criteriaSectionTitle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--color-text-1);
+}
+
+.roundBlock {
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-2);
+  border-radius: var(--radius-md);
+  padding: 0.75rem;
+}
+
+.roundTitle {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--color-primary-2);
+  margin-bottom: 0.4rem;
+}
+
+.criteriaList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.criterionBadge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  font-size: 0.78rem;
+  background: var(--color-bg);
+  padding: 0.35rem 0.6rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-2);
+}
+
+.criterionName {
+  font-weight: 600;
+  color: var(--color-text-1);
+}
+
+.criterionMeta {
+  color: var(--color-text-3);
+  font-size: 0.75rem;
+}
+
+.criterionDesc {
+  width: 100%;
+  font-size: 0.72rem;
+  color: var(--color-text-2);
+  margin-top: 2px;
+}
+
+.noCriteria {
+  font-size: 0.78rem;
+  color: var(--color-text-3);
+  font-style: italic;
+}

@@ -12,11 +12,16 @@ namespace SEAL.NET.Services.Implementations
     {
         private readonly ApplicationDbContext _context;
         private readonly INotificationService _notificationService;
+        private readonly IAuditLogService _auditLogService;
 
-        public SubmissionService(ApplicationDbContext context, INotificationService notificationService)
+        public SubmissionService(
+            ApplicationDbContext context,
+            INotificationService notificationService,
+            IAuditLogService auditLogService)
         {
             _context = context;
             _notificationService = notificationService;
+            _auditLogService = auditLogService;
         }
 
         private async Task NotifySubmissionReceivedAsync(Team team, Round round, bool isUpdate)
@@ -46,6 +51,40 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> SubmitProjectAsync(Guid currentUserId, CreateSubmissionRequest request)
         {
+            if (!string.IsNullOrWhiteSpace(request.RepositoryUrl))
+            {
+                var repoClean = request.RepositoryUrl.Trim().ToLowerInvariant();
+                if (!repoClean.Contains("github.com/"))
+                {
+                    return ServiceResult.BadRequest("GitHub Repository URL must be a valid GitHub repository link (e.g., https://github.com/username/repository). Links from YouTube or other platforms are not permitted.");
+                }
+            }
+            else
+            {
+                return ServiceResult.BadRequest("GitHub Repository URL is required.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.SlideUrl))
+            {
+                var slideClean = request.SlideUrl.Trim().ToLowerInvariant();
+                bool isSlideValid = slideClean.Contains("canva.com") ||
+                                    slideClean.EndsWith(".pptx") || slideClean.Contains(".pptx?") ||
+                                    slideClean.EndsWith(".ppt") || slideClean.Contains(".ppt?") ||
+                                    slideClean.Contains("docs.google.com") || slideClean.Contains("drive.google.com") ||
+                                    slideClean.EndsWith(".pdf") || slideClean.Contains(".pdf?") ||
+                                    slideClean.Contains("onedrive.live.com") || slideClean.Contains("sharepoint.com") ||
+                                    slideClean.Contains("powerpoint");
+
+                if (!isSlideValid)
+                {
+                    return ServiceResult.BadRequest("Presentation / Report URL must be a Canva link, PowerPoint (.pptx / OneDrive) file, Google Slides / Drive, or PDF document.");
+                }
+            }
+            else
+            {
+                return ServiceResult.BadRequest("Presentation / Report URL is required.");
+            }
+
             var team = await _context.Teams
                 .Include(t => t.Members)
                 .FirstOrDefaultAsync(t => t.TeamId == request.TeamId);
@@ -80,6 +119,12 @@ namespace SEAL.NET.Services.Implementations
                 existingSubmission.SubmittedAt = DateTime.UtcNow;
 
                 await _context.SaveChangesAsync();
+                await _auditLogService.LogAsync(
+                    currentUserId,
+                    "update_submission",
+                    "Submission",
+                    existingSubmission.SubmissionId.ToString(),
+                    $"Updated submission for team '{team.TeamName}' in round '{round.RoundName}'.");
                 await NotifySubmissionReceivedAsync(team, round, isUpdate: true);
 
                 return ServiceResult.Ok(new
@@ -100,6 +145,12 @@ namespace SEAL.NET.Services.Implementations
 
             _context.Submissions.Add(submission);
             await _context.SaveChangesAsync();
+            await _auditLogService.LogAsync(
+                currentUserId,
+                "create_submission",
+                "Submission",
+                submission.SubmissionId.ToString(),
+                $"Created submission for team '{team.TeamName}' in round '{round.RoundName}'.");
             await NotifySubmissionReceivedAsync(team, round, isUpdate: false);
 
             return ServiceResult.Ok(new

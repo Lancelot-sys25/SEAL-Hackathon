@@ -1,36 +1,15 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { App, Drawer, Select } from "antd";
-import { Plus, Trash2, UserPlus, Users, GraduationCap } from "lucide-react";
+import { App, Drawer } from "antd";
+import { Plus, Trash2, UserPlus, Users } from "lucide-react";
 import { ApiError, apiRequest } from "@/lib/api";
 
-/**
- * Unified create-team drawer.
- *
- * Replaces the previous fragmented flow (inline form → create team → open
- * "Choose Mentor" modal as a second step) with one screen that captures
- * everything the backend needs in a single POST /teams call: name, category,
- * dynamic member list, and an optional mentor. The backend assigns the mentor
- * in the same SaveChangesAsync, so partial-success states are impossible.
- *
- * onSuccess is invoked after the create call returns 200, so the parent page
- * can refresh its `myTeam` view without this component owning that state.
- */
-export type CreateTeamCategoryOption = {
+type CreateTeamCategoryOption = {
   categoryId: string;
   categoryName: string;
+  eventId: string;
   eventName: string;
-};
-
-export type CreateTeamMentorOption = {
-  id: string;
-  fullName: string;
-  email: string;
-  schoolName?: string | null;
-  developerRole?: string | null;
-  skills: string[];
-  teamsMentored: number;
-  availability: string;
+  registrationEndDate: string;
 };
 
 type Props = {
@@ -47,16 +26,11 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
 
   const [teamName, setTeamName] = useState("");
   const [categoryId, setCategoryId] = useState("");
-  // Dynamic list — each entry is one student code or email. Empty trailing
-  // rows are fine; we strip them at submit time.
   const [memberInputs, setMemberInputs] = useState<string[]>(["", ""]);
-  const [mentorId, setMentorId] = useState<string | undefined>(undefined);
-  const [mentors, setMentors] = useState<CreateTeamMentorOption[]>([]);
-  const [loadingMentors, setLoadingMentors] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number | null>(null);
-  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [suggestions, setSuggestions] = useState<{email: string, fullName: string, studentCode: string}[]>([]);
 
   useEffect(() => {
     const handleOutsideClick = () => {
@@ -76,7 +50,7 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
     }
     setActiveSuggestionIndex(index);
     try {
-      const res = await apiRequest<string[]>(
+      const res = await apiRequest<{email: string, fullName: string, studentCode: string}[]>(
         `/teams/members/search?query=${encodeURIComponent(val)}&categoryId=${effectiveCategoryId}`
       );
       setSuggestions(res);
@@ -93,39 +67,15 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
     setActiveSuggestionIndex(null);
   };
 
-  // The "selected" category we render. If the leader hasn't picked one yet we
-  // fall back to the first available — derived rather than copied into state to
-  // avoid a setState-in-effect cascade.
   const effectiveCategoryId =
-    categoryId || (categories.length > 0 ? categories[0].categoryId : "");
-
-  // Fetch mentors lazily on first open. We keep the result for the lifetime of
-  // the drawer so reopening doesn't refetch unless the parent unmounts us. The
-  // Promise.resolve hop defers the setState out of the effect body so the
-  // project's react-hooks/set-state-in-effect rule stays happy.
-  useEffect(() => {
-    if (!open || mentors.length > 0) return;
-    let cancelled = false;
-    void Promise.resolve().then(async () => {
-      if (cancelled) return;
-      setLoadingMentors(true);
-      try {
-        const list = await apiRequest<CreateTeamMentorOption[]>("/teams/mentors");
-        if (!cancelled) setMentors(list);
-      } catch {
-        if (!cancelled) message.error("Could not load mentor list.");
-      } finally {
-        if (!cancelled) setLoadingMentors(false);
-      }
-    });
-    return () => { cancelled = true; };
-  }, [open, mentors.length, message]);
+    categoryId || (categories.length > 0 
+      ? (categories.find(c => new Date(c.registrationEndDate) >= new Date())?.categoryId || categories[0].categoryId) 
+      : "");
 
   const resetForm = () => {
     setTeamName("");
     setCategoryId("");
     setMemberInputs(["", ""]);
-    setMentorId(undefined);
   };
 
   const handleClose = () => {
@@ -160,7 +110,6 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
       return;
     }
 
-    // Reject duplicates before the backend has to.
     const uniq = new Set(trimmedMembers.map((s) => s.toLowerCase()));
     if (uniq.size !== trimmedMembers.length) {
       message.error("Member list contains duplicates.");
@@ -175,15 +124,11 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
           teamName: teamName.trim(),
           categoryId: effectiveCategoryId,
           memberStudentCodesOrEmails: trimmedMembers,
-          mentorId: mentorId ?? null,
+          mentorId: null,
         }),
       });
 
-      message.success(
-        mentorId
-          ? "Team registered with mentor assigned. Invitations sent to members."
-          : "Team registered and invitations sent to members.",
-      );
+      message.success("Team registered and invitations sent to members.");
       resetForm();
       onClose();
       await onSuccess();
@@ -207,7 +152,7 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
           <Users size={18} /> Create Team
         </span>
       }
-      width={560}
+      size="large"
       maskClosable={!submitting}
       destroyOnHidden
       footer={
@@ -247,11 +192,14 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
             disabled={submitting || categories.length === 0}
           >
             {categories.length === 0 && <option value="">No published events available</option>}
-            {categories.map((c) => (
-              <option key={c.categoryId} value={c.categoryId}>
-                {c.eventName} — {c.categoryName}
-              </option>
-            ))}
+            {categories.map((c) => {
+              const isClosed = new Date(c.registrationEndDate) < new Date();
+              return (
+                <option key={c.categoryId} value={c.categoryId} disabled={isClosed}>
+                  {c.eventName} — {c.categoryName} {isClosed ? "(Closed)" : ""}
+                </option>
+              );
+            })}
           </select>
         </div>
 
@@ -259,7 +207,7 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
         <div className="form-group">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.4rem" }}>
             <label className="form-label" style={{ margin: 0 }}>
-              <UserPlus size={13} /> Members ({trimmedMembers.length} / {MEMBER_CAP})
+              <UserPlus size={13} /> Invitees ({trimmedMembers.length} / {MEMBER_CAP})
             </label>
             <button
               type="button"
@@ -271,7 +219,7 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
             </button>
           </div>
           <p className="form-hint" style={{ marginBottom: "0.5rem" }}>
-            Student code or email of each member you want to invite. The team needs 3-5 members including you.
+            Student code or email of each person you want to invite. They become team members only after accepting the invitation. The team needs 3-5 members including you.
           </p>
           <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
             {memberInputs.map((value, index) => (
@@ -287,13 +235,20 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
                   />
                   {activeSuggestionIndex === index && suggestions.length > 0 && (
                     <ul className="suggestions-list">
-                      {suggestions.map((email) => (
+                      {suggestions.map((user) => (
                         <li
-                          key={email}
+                          key={user.email}
                           className="suggestion-item"
-                          onMouseDown={(e) => selectSuggestion(index, email, e)}
+                          onMouseDown={(e) => selectSuggestion(index, user.email, e)}
+                          style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "0.75rem 1rem", cursor: "pointer", borderBottom: "1px solid var(--color-border-2)" }}
                         >
-                          {email}
+                          <div className="avatar-placeholder" style={{ width: 32, height: 32, fontSize: "0.8rem", flexShrink: 0, background: "rgba(99,102,241,0.1)", color: "var(--color-primary)" }}>
+                            {user.fullName.charAt(0)}
+                          </div>
+                          <div style={{ display: "flex", flexDirection: "column", textAlign: "left" }}>
+                            <span style={{ fontWeight: 500, fontSize: "0.95rem", color: "var(--color-text-1)" }}>{user.fullName} {user.studentCode ? `(${user.studentCode})` : ""}</span>
+                            <span style={{ fontSize: "0.8rem", color: "var(--color-text-3)" }}>{user.email}</span>
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -313,51 +268,6 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
               </div>
             ))}
           </div>
-        </div>
-
-        {/* Optional mentor */}
-        <div className="form-group">
-          <label className="form-label" htmlFor="ct-mentor">
-            <GraduationCap size={13} /> Mentor (optional)
-          </label>
-          <Select
-            id="ct-mentor"
-            value={mentorId}
-            onChange={(v) => setMentorId(v)}
-            allowClear
-            showSearch
-            loading={loadingMentors}
-            placeholder={loadingMentors ? "Loading mentors..." : "Pick a mentor now, or assign later"}
-            disabled={submitting}
-            style={{ width: "100%" }}
-            optionFilterProp="label"
-            options={mentors.map((m) => ({
-              value: m.id,
-              label: `${m.fullName} · ${m.availability}`,
-              // We render via children for the richer two-line look, but keep
-              // `label` populated so antd's search-by-text works out of the box.
-            }))}
-            optionRender={(opt) => {
-              const m = mentors.find((x) => x.id === opt.value);
-              if (!m) return opt.label;
-              return (
-                <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.3 }}>
-                  <span style={{ fontWeight: 600 }}>
-                    {m.fullName}{" "}
-                    <span style={{ fontSize: "0.72rem", color: m.availability === "Busy" ? "var(--color-warning)" : "var(--color-success)" }}>
-                      · {m.availability}
-                    </span>
-                  </span>
-                  <span style={{ fontSize: "0.78rem", color: "var(--color-text-3)" }}>
-                    {m.email}
-                    {m.schoolName ? ` · ${m.schoolName}` : ""}
-                    {` · mentoring ${m.teamsMentored}`}
-                  </span>
-                </div>
-              );
-            }}
-          />
-          <span className="form-hint">You can also change or remove the mentor after the team is created.</span>
         </div>
       </div>
     </Drawer>

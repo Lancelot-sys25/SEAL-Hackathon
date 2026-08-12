@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using SEAL.NET.Data;
 using SEAL.NET.DTOs.Auth;
 using SEAL.NET.Helpers;
 using SEAL.NET.Models.Entities;
@@ -22,25 +23,38 @@ namespace SEAL.NET.Services.Implementations
         private const string PasswordResetLoginProvider = "PasswordReset";
         private const string PasswordResetOtpTokenName = "OtpHash";
         private const string PasswordResetOtpExpiryName = "OtpExpiresAt";
+        private const long MaxAvatarSize = 2 * 1024 * 1024;
+        private static readonly HashSet<string> AllowedAvatarContentTypes = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+        };
 
+        private readonly ApplicationDbContext _context;
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly RoleManager<IdentityRole<Guid>> _roleManager;
         private readonly IConfiguration _configuration;
         private readonly IEmailService _emailService;
         private readonly IHttpContextAccessor _httpContextAccessor;
+        private readonly ILogger<AuthService> _logger;
 
         public AuthService(
+            ApplicationDbContext context,
             UserManager<ApplicationUser> userManager,
             RoleManager<IdentityRole<Guid>> roleManager,
             IConfiguration configuration,
             IEmailService emailService,
-            IHttpContextAccessor httpContextAccessor)
+            IHttpContextAccessor httpContextAccessor,
+            ILogger<AuthService> logger)
         {
+            _context = context;
             _userManager = userManager;
             _roleManager = roleManager;
             _configuration = configuration;
             _emailService = emailService;
             _httpContextAccessor = httpContextAccessor;
+            _logger = logger;
         }
 
         public async Task<ServiceResult> RegisterAsync(RegisterRequest model)
@@ -61,6 +75,9 @@ namespace SEAL.NET.Services.Implementations
 
             if (string.IsNullOrWhiteSpace(languagesCsv))
                 return ServiceResult.BadRequest("Select at least one programming language or technology.");
+
+            if (model.StudentType == StudentType.FPT && !model.Email.EndsWith("@fpt.edu.vn", StringComparison.OrdinalIgnoreCase))
+                return ServiceResult.BadRequest("FPT University students must use an @fpt.edu.vn email address.");
 
             var userExists = await _userManager.FindByEmailAsync(model.Email);
             if (userExists != null)
@@ -228,12 +245,14 @@ namespace SEAL.NET.Services.Implementations
                     }
                 });
             }
-            catch (InvalidJwtException)
+            catch (InvalidJwtException ex)
             {
+                _logger.LogWarning(ex, "Google login rejected: invalid JWT.");
                 return ServiceResult.BadRequest("Invalid Google JWT format.");
             }
             catch (Exception ex)
             {
+                _logger.LogError(ex, "Google authentication failed.");
                 return ServiceResult.ServerError($"An error occurred during Google authentication: {ex.Message}");
             }
         }
@@ -322,6 +341,167 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(BuildProfile(user, roles));
         }
 
+        public async Task<ServiceResult> UpdateAvatarAsync(string? userId, string fileName, string? contentType, long length, Stream content)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+                return ServiceResult.Unauthorized("Invalid authentication token.");
+
+            if (!Guid.TryParse(userId, out var parsedUserId))
+                return ServiceResult.Unauthorized("Invalid authentication token.");
+
+            if (length <= 0)
+                return ServiceResult.BadRequest("No file uploaded.");
+
+            if (length > MaxAvatarSize)
+                return ServiceResult.BadRequest("Avatar image must be smaller than 2 MB.");
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null)
+                return ServiceResult.Unauthorized("User not found.");
+
+            await using var ms = new MemoryStream();
+            await content.CopyToAsync(ms);
+            var bytes = ms.ToArray();
+
+            if (!TryGetValidatedAvatarContentType(bytes, contentType, out var normalizedContentType))
+                return ServiceResult.BadRequest("Avatar must be a valid PNG, JPEG, or WebP image.");
+
+            var document = new Document
+            {
+                FileName = Path.GetFileName(fileName),
+                ContentType = normalizedContentType,
+                Size = length,
+                Content = bytes,
+                UploaderId = parsedUserId
+            };
+
+            // Retrying connections mean EF refuses a transaction opened by hand: a
+            // retry has to replay the whole unit, not resume half of one. Replaying is
+            // safe here because the rollback undoes the insert and the document keeps
+            // the id it was built with, so a second attempt writes the same row.
+            // A non-null result means the swap was rejected and nothing was written.
+            var strategy = _context.Database.CreateExecutionStrategy();
+            var failure = await strategy.ExecuteAsync(async () =>
+            {
+                await using var transaction = await _context.Database.BeginTransactionAsync();
+
+                try
+                {
+                    _context.Documents.Add(document);
+                    await _context.SaveChangesAsync();
+
+                    user.AvatarUrl = $"/Documents/{document.DocumentId}/download";
+
+                    var result = await _userManager.UpdateAsync(user);
+                    if (!result.Succeeded)
+                    {
+                        await transaction.RollbackAsync();
+                        return ServiceResult.BadRequestBody(result.Errors);
+                    }
+
+                    await transaction.CommitAsync();
+                    return null;
+                }
+                catch
+                {
+                    await transaction.RollbackAsync();
+                    throw;
+                }
+            });
+
+            if (failure != null)
+                return failure;
+
+            var roles = await _userManager.GetRolesAsync(user);
+            return ServiceResult.Ok(BuildProfile(user, roles));
+        }
+
+        private static bool TryGetValidatedAvatarContentType(byte[] content, string? declaredContentType, out string normalizedContentType)
+        {
+            normalizedContentType = string.Empty;
+
+            if (string.IsNullOrWhiteSpace(declaredContentType) ||
+                !AllowedAvatarContentTypes.Contains(declaredContentType))
+            {
+                return false;
+            }
+
+            normalizedContentType = declaredContentType.ToLowerInvariant();
+
+            return normalizedContentType switch
+            {
+                "image/png" => HasPngSignature(content),
+                "image/jpeg" => HasJpegSignature(content),
+                "image/webp" => HasWebpSignature(content),
+                _ => false
+            };
+        }
+
+        private static bool HasPngSignature(byte[] content)
+            => content.Length >= 8 &&
+               content[0] == 0x89 &&
+               content[1] == 0x50 &&
+               content[2] == 0x4E &&
+               content[3] == 0x47 &&
+               content[4] == 0x0D &&
+               content[5] == 0x0A &&
+               content[6] == 0x1A &&
+               content[7] == 0x0A;
+
+        private static bool HasJpegSignature(byte[] content)
+            => content.Length >= 3 &&
+               content[0] == 0xFF &&
+               content[1] == 0xD8 &&
+               content[2] == 0xFF;
+
+        private static bool HasWebpSignature(byte[] content)
+            => content.Length >= 12 &&
+               content[0] == 0x52 &&
+               content[1] == 0x49 &&
+               content[2] == 0x46 &&
+               content[3] == 0x46 &&
+               content[8] == 0x57 &&
+               content[9] == 0x45 &&
+               content[10] == 0x42 &&
+               content[11] == 0x50;
+
+        public async Task<ServiceResult> GetNotificationPreferencesAsync(string? userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+                return ServiceResult.Unauthorized("Invalid authentication token.");
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null)
+                return ServiceResult.Unauthorized("User not found.");
+
+            return ServiceResult.Ok(new
+            {
+                user.EmailNotificationsEnabled
+            });
+        }
+
+        public async Task<ServiceResult> UpdateNotificationPreferencesAsync(string? userId, NotificationPreferencesRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+                return ServiceResult.Unauthorized("Invalid authentication token.");
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null)
+                return ServiceResult.Unauthorized("User not found.");
+
+            user.EmailNotificationsEnabled = request.EmailNotificationsEnabled;
+
+            var result = await _userManager.UpdateAsync(user);
+            if (!result.Succeeded)
+                return ServiceResult.BadRequestBody(result.Errors);
+
+            return ServiceResult.Ok(new
+            {
+                message = "Notification preferences updated successfully.",
+                user.EmailNotificationsEnabled
+            });
+        }
+
         public async Task<ServiceResult> ChangePasswordAsync(string? userId, ChangePasswordRequest request)
         {
             if (string.IsNullOrWhiteSpace(userId))
@@ -370,11 +550,13 @@ namespace SEAL.NET.Services.Implementations
             }
             catch (InvalidOperationException ex)
             {
+                _logger.LogError(ex, "Password-reset OTP email could not be sent (configuration error).");
                 await ClearPasswordResetOtpAsync(user);
                 return ServiceResult.ServerError(ex.Message);
             }
-            catch (SmtpException)
+            catch (SmtpException ex)
             {
+                _logger.LogError(ex, "Password-reset OTP email could not be sent (SMTP failure).");
                 await ClearPasswordResetOtpAsync(user);
                 return ServiceResult.ServerError("Could not send OTP email. Please check Gmail SMTP credentials.");
             }
@@ -435,6 +617,8 @@ namespace SEAL.NET.Services.Implementations
             developerRole = user.DeveloperRole == null ? null : user.DeveloperRole.ToString(),
             programmingLanguages = DeveloperProfileOptions.ParseLanguages(user.ProgrammingLanguages),
             requestedRole = user.RequestedRole,
+            avatarUrl = user.AvatarUrl,
+            emailNotificationsEnabled = user.EmailNotificationsEnabled,
             roles
         };
 

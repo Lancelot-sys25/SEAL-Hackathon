@@ -13,7 +13,7 @@ type AuthContextValue = {
   user: CurrentUser | null;
   isLoading: boolean;
   // True from the moment logout() is invoked until the next route change.
-  // Protected layouts (dashboard/admin/mentor) read this to suppress their
+  // Protected layouts (dashboard/admin) read this to suppress their
   // own "redirect to login" effect during sign-out, otherwise they race the
   // caller's router.push and the last push wins — landing the user on
   // /admin/login instead of their chosen post-logout route.
@@ -39,7 +39,10 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   // still be allowed through. Pathname-change is our "navigation completed"
   // signal — it fires once for the route the caller pushed us to.
   useEffect(() => {
-    if (loggingOut) setLoggingOut(false);
+    if (loggingOut) {
+      const timer = setTimeout(() => setLoggingOut(false), 0);
+      return () => clearTimeout(timer);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 

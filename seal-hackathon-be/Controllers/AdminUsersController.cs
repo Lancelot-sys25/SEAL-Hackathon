@@ -26,12 +26,12 @@ namespace SEAL.NET.Controllers
         }
 
         [HttpGet]
-        public async Task<IActionResult> GetUsers()
-            => this.ToActionResult(await _adminUserService.GetUsersAsync());
+        public async Task<IActionResult> GetUsers([FromQuery] int page = 1, [FromQuery] int pageSize = 200)
+            => this.ToActionResult(await _adminUserService.GetUsersAsync(page, pageSize));
 
         [HttpGet("pending")]
-        public async Task<IActionResult> GetPendingUsers()
-            => this.ToActionResult(await _adminUserService.GetPendingUsersAsync());
+        public async Task<IActionResult> GetPendingUsers([FromQuery] int page = 1, [FromQuery] int pageSize = 200)
+            => this.ToActionResult(await _adminUserService.GetPendingUsersAsync(page, pageSize));
 
         [HttpPut("{userId}/approve")]
         public async Task<IActionResult> ApproveUser(Guid userId)
@@ -44,6 +44,11 @@ namespace SEAL.NET.Controllers
         [HttpPut("{userId}/role")]
         public async Task<IActionResult> UpdateUserRole(Guid userId, [FromBody] UpdateUserRoleRequest request)
             => this.ToActionResult(await _adminUserService.UpdateUserRoleAsync(GetActorUserId(), userId, request));
+
+        /// <summary>Corrects the Internal/Guest label backing the RQ3 comparison.</summary>
+        [HttpPut("{userId}/judge-type")]
+        public async Task<IActionResult> UpdateJudgeType(Guid userId, [FromBody] UpdateJudgeTypeRequest request)
+            => this.ToActionResult(await _adminUserService.UpdateJudgeTypeAsync(GetActorUserId(), userId, request));
 
         [HttpDelete("{userId}")]
         public async Task<IActionResult> DeleteUser(Guid userId)

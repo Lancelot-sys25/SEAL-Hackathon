@@ -52,6 +52,25 @@ namespace SEAL.NET.Migrations
                     b.ToTable("EventJudges", (string)null);
                 });
 
+            modelBuilder.Entity("Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.DataProtectionKey", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("FriendlyName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Xml")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("DataProtectionKeys");
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole<System.Guid>", b =>
                 {
                     b.Property<Guid>("Id")
@@ -191,6 +210,10 @@ namespace SEAL.NET.Migrations
                     b.Property<int>("AccessFailedCount")
                         .HasColumnType("integer");
 
+                    b.Property<string>("AvatarUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<string>("ConcurrencyStamp")
                         .IsConcurrencyToken()
                         .HasColumnType("text");
@@ -209,6 +232,11 @@ namespace SEAL.NET.Migrations
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("EmailNotificationsEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.Property<string>("FullName")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -216,6 +244,11 @@ namespace SEAL.NET.Migrations
 
                     b.Property<bool>("IsApproved")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("JudgeType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("boolean");
@@ -239,10 +272,6 @@ namespace SEAL.NET.Migrations
 
                     b.Property<bool>("PhoneNumberConfirmed")
                         .HasColumnType("boolean");
-
-                    b.Property<string>("PlainPassword")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
 
                     b.Property<string>("ProgrammingLanguages")
                         .HasMaxLength(500)
@@ -324,6 +353,8 @@ namespace SEAL.NET.Migrations
 
                     b.HasIndex("ActorUserId");
 
+                    b.HasIndex("CreatedAt");
+
                     b.ToTable("AuditLogs");
                 });
 
@@ -367,6 +398,11 @@ namespace SEAL.NET.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("CriterionType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<string>("Description")
                         .HasColumnType("text");
 
@@ -386,6 +422,42 @@ namespace SEAL.NET.Migrations
                     b.ToTable("Criteria");
                 });
 
+            modelBuilder.Entity("SEAL.NET.Models.Entities.CriteriaTemplate", b =>
+                {
+                    b.Property<Guid>("CriteriaTemplateId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<string>("CriteriaName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("CriterionType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("text");
+
+                    b.Property<int>("DisplayOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("MaxScore")
+                        .HasColumnType("decimal(5,2)");
+
+                    b.Property<decimal>("Weight")
+                        .HasColumnType("decimal(5,2)");
+
+                    b.HasKey("CriteriaTemplateId");
+
+                    b.ToTable("CriteriaTemplates");
+                });
+
             modelBuilder.Entity("SEAL.NET.Models.Entities.Document", b =>
                 {
                     b.Property<Guid>("DocumentId")
@@ -400,6 +472,9 @@ namespace SEAL.NET.Migrations
                         .IsRequired()
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
+
+                    b.Property<Guid?>("EventId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("FileName")
                         .IsRequired()
@@ -416,6 +491,8 @@ namespace SEAL.NET.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("DocumentId");
+
+                    b.HasIndex("EventId");
 
                     b.HasIndex("UploaderId");
 
@@ -443,6 +520,10 @@ namespace SEAL.NET.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
 
+                    b.Property<string>("PosterUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
                     b.Property<DateTime>("RegistrationEndDate")
                         .HasColumnType("timestamp without time zone");
 
@@ -454,6 +535,10 @@ namespace SEAL.NET.Migrations
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
+
+                    b.Property<string>("WinnerImageUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
 
                     b.HasKey("EventId");
 
@@ -544,18 +629,26 @@ namespace SEAL.NET.Migrations
                     b.Property<string>("Notes")
                         .HasColumnType("text");
 
-                    b.Property<Guid>("TeamId")
+                    b.Property<Guid?>("RoundId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("TeamId")
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
 
                     b.HasIndex("AssignedByUserId");
 
+                    b.HasIndex("MentorUserId");
+
                     b.HasIndex("TeamId");
 
-                    b.HasIndex("MentorUserId", "TeamId")
+                    b.HasIndex("RoundId", "TeamId")
                         .IsUnique()
-                        .HasFilter("\"IsActive\" = TRUE");
+                        .HasFilter("\"IsActive\" = TRUE AND \"TeamId\" IS NOT NULL");
 
                     b.ToTable("MentorAssignments");
                 });
@@ -598,7 +691,7 @@ namespace SEAL.NET.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "CreatedAt");
 
                     b.ToTable("Notifications");
                 });
@@ -651,8 +744,17 @@ namespace SEAL.NET.Migrations
                     b.Property<Guid>("EventId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("IsCalibration")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsCompleted")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("MaxTeamsAdvancing")
                         .HasColumnType("integer");
+
+                    b.Property<decimal?>("PassThreshold")
+                        .HasColumnType("numeric");
 
                     b.Property<Guid?>("PromptDocumentId")
                         .HasColumnType("uuid");
@@ -675,6 +777,43 @@ namespace SEAL.NET.Migrations
                     b.HasIndex("PromptDocumentId");
 
                     b.ToTable("Rounds");
+                });
+
+            modelBuilder.Entity("SEAL.NET.Models.Entities.RoundStaffAssignment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("AssignedAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<Guid?>("AssignedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Role")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("RoundId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AssignedByUserId");
+
+                    b.HasIndex("RoundId");
+
+                    b.HasIndex("UserId", "RoundId", "Role")
+                        .IsUnique()
+                        .HasFilter("\"IsActive\" = TRUE");
+
+                    b.ToTable("RoundStaffAssignments");
                 });
 
             modelBuilder.Entity("SEAL.NET.Models.Entities.Score", b =>
@@ -810,6 +949,50 @@ namespace SEAL.NET.Migrations
                         .IsUnique();
 
                     b.ToTable("Teams");
+                });
+
+            modelBuilder.Entity("SEAL.NET.Models.Entities.TeamChatMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<Guid>("SenderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SenderName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("SenderRole")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<DateTime>("SentAt")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<Guid>("TeamId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId");
+
+                    b.HasIndex("SenderId");
+
+                    b.HasIndex("TeamId", "SentAt");
+
+                    b.ToTable("TeamChatMessages");
                 });
 
             modelBuilder.Entity("SEAL.NET.Models.Entities.TeamInvitation", b =>
@@ -1036,10 +1219,16 @@ namespace SEAL.NET.Migrations
 
             modelBuilder.Entity("SEAL.NET.Models.Entities.Document", b =>
                 {
+                    b.HasOne("SEAL.NET.Models.Entities.Event", "Event")
+                        .WithMany()
+                        .HasForeignKey("EventId");
+
                     b.HasOne("SEAL.NET.Models.Entities.ApplicationUser", "Uploader")
                         .WithMany()
                         .HasForeignKey("UploaderId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Event");
 
                     b.Navigation("Uploader");
                 });
@@ -1110,15 +1299,21 @@ namespace SEAL.NET.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("SEAL.NET.Models.Entities.Round", "Round")
+                        .WithMany()
+                        .HasForeignKey("RoundId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
                     b.HasOne("SEAL.NET.Models.Entities.Team", "Team")
                         .WithMany()
                         .HasForeignKey("TeamId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("AssignedBy");
 
                     b.Navigation("Mentor");
+
+                    b.Navigation("Round");
 
                     b.Navigation("Team");
                 });
@@ -1161,6 +1356,32 @@ namespace SEAL.NET.Migrations
                     b.Navigation("Event");
 
                     b.Navigation("PromptDocument");
+                });
+
+            modelBuilder.Entity("SEAL.NET.Models.Entities.RoundStaffAssignment", b =>
+                {
+                    b.HasOne("SEAL.NET.Models.Entities.ApplicationUser", "AssignedBy")
+                        .WithMany()
+                        .HasForeignKey("AssignedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("SEAL.NET.Models.Entities.Round", "Round")
+                        .WithMany()
+                        .HasForeignKey("RoundId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("SEAL.NET.Models.Entities.ApplicationUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("AssignedBy");
+
+                    b.Navigation("Round");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("SEAL.NET.Models.Entities.Score", b =>
@@ -1233,6 +1454,32 @@ namespace SEAL.NET.Migrations
                     b.Navigation("CurrentRound");
 
                     b.Navigation("Leader");
+                });
+
+            modelBuilder.Entity("SEAL.NET.Models.Entities.TeamChatMessage", b =>
+                {
+                    b.HasOne("SEAL.NET.Models.Entities.Document", "AttachedDocument")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("SEAL.NET.Models.Entities.ApplicationUser", "Sender")
+                        .WithMany()
+                        .HasForeignKey("SenderId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("SEAL.NET.Models.Entities.Team", "Team")
+                        .WithMany()
+                        .HasForeignKey("TeamId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("AttachedDocument");
+
+                    b.Navigation("Sender");
+
+                    b.Navigation("Team");
                 });
 
             modelBuilder.Entity("SEAL.NET.Models.Entities.TeamInvitation", b =>

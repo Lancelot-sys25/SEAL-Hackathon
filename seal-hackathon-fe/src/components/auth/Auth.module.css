@@ -1,0 +1,575 @@
+.authBg {
+  min-height: 100vh;
+  min-height: 100dvh;
+  width: 100%;
+  display: flex;
+  background: var(--color-bg);
+  position: relative;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.authCenter {
+  justify-content: center;
+  align-items: center;
+  padding: 2rem 1rem;
+}
+
+/* Full-screen video background with the form card centred on top. */
+.bgVideo {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 0;
+}
+
+.bgOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  /* Darker at the edges, a touch lighter at the centre so the card sits in a
+     soft spotlight while the code video stays visible around it. */
+  background:
+    radial-gradient(ellipse at center, rgba(9, 13, 24, 0.62) 0%, rgba(9, 13, 24, 0.92) 100%),
+    linear-gradient(180deg, rgba(9, 13, 24, 0.72) 0%, rgba(9, 13, 24, 0.84) 100%);
+  /* Heavier blur smears the stock-clip watermark so it's not legible, while the
+     code still reads as ambient motion behind the card. */
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+}
+
+.splitContainer {
+  display: flex;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.leftSide {
+  flex: 0 0 45%;
+  min-width: 450px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 2rem;
+  position: relative;
+  z-index: 10;
+  background: var(--color-bg);
+  overflow: hidden;
+  /* Feather the right edge outward so the form side melts into the video
+     instead of meeting it at a hard vertical seam. */
+  box-shadow: 60px 0 120px 30px var(--color-bg);
+}
+
+.rightSide {
+  flex: 1;
+  background-image: url('/images/auth_illustration.jpg');
+  background-size: cover;
+  background-position: center;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 80px;
+  color: #fff;
+}
+
+.rightVideo {
+  position: absolute;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+  z-index: 0;
+}
+
+.rightOverlay {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  /* Left-edge fade to the form's bg colour blends the seam; diagonal tint
+     on top keeps the slogan text readable over the video. */
+  background:
+    linear-gradient(to right,
+      #090d18 0%,
+      rgba(9, 13, 24, 0.85) 10%,
+      rgba(9, 13, 24, 0.35) 28%,
+      rgba(9, 13, 24, 0) 50%),
+    linear-gradient(135deg, rgba(8, 12, 24, 0.35) 0%, rgba(30, 58, 138, 0.22) 100%);
+  z-index: 1;
+}
+
+.rightContent {
+  position: relative;
+  z-index: 2;
+  max-width: 650px;
+}
+
+.sloganIcon {
+  width: 64px; height: 64px;
+  background: linear-gradient(135deg, rgba(255,255,255,0.2), rgba(255,255,255,0.05));
+  border-radius: 16px;
+  display: flex; justify-content: center; align-items: center;
+  backdrop-filter: blur(10px);
+  margin-bottom: 30px;
+  border: 1px solid rgba(255,255,255,0.1);
+  box-shadow: 0 8px 32px rgba(0,0,0,0.2);
+}
+
+.sloganTitle {
+  font-size: 3.5rem;
+  font-weight: 800;
+  margin-bottom: 24px;
+  line-height: 1.15;
+  letter-spacing: -1px;
+}
+
+.sloganDesc {
+  color: #cbd5e1;
+  font-size: 1.125rem;
+  margin-bottom: 48px;
+  line-height: 1.7;
+  max-width: 500px;
+}
+
+.testimonialCard {
+  background: linear-gradient(135deg, rgba(255,255,255,0.1) 0%, rgba(255,255,255,0.02) 100%);
+  border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 24px;
+  padding: 32px;
+  backdrop-filter: blur(20px);
+  max-width: 500px;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.3);
+}
+
+@media (max-width: 900px) {
+  .rightSide { display: none; }
+  .leftSide { flex: 1; min-width: 0; width: 100%; padding: 1rem; }
+}
+
+/* Back-to-home button, pinned to the top-left of the form side */
+.backBtn {
+  position: absolute;
+  top: 1.75rem;
+  left: 1.75rem;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 1rem 0.55rem 0.85rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--color-text-2);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full, 999px);
+  backdrop-filter: blur(10px);
+  cursor: pointer;
+  transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+.backBtn:hover {
+  color: var(--color-text);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--color-primary);
+  transform: translateX(-2px);
+}
+
+@media (max-width: 900px) {
+  .backBtn { top: 1rem; left: 1rem; }
+}
+
+/* Decorative orbs */
+.orb1, .orb2, .orb3 {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(60px);
+}
+.orb1 { width: 500px; height: 500px; background: rgba(99,102,241,0.12); top: -150px; left: -100px; animation: float 8s ease-in-out infinite; }
+.orb2 { width: 400px; height: 400px; background: rgba(139,92,246,0.1);  bottom: -100px; right: -80px; animation: float 10s ease-in-out infinite reverse; }
+.orb3 { width: 300px; height: 300px; background: rgba(6,182,212,0.07);  top: 50%; left: 55%; animation: float 12s ease-in-out infinite 2s; }
+
+@keyframes float {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50%       { transform: translateY(-30px) scale(1.05); }
+}
+
+.card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--color-surface);
+  backdrop-filter: blur(24px);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  padding: 2.5rem;
+  box-shadow: var(--shadow-lg), 0 0 60px rgba(99,102,241,0.12);
+  position: relative;
+  z-index: 1;
+  animation: slide-up 0.4s ease;
+  max-height: 90vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.card::-webkit-scrollbar {
+  display: none;
+}
+
+.adminCard {
+  width: 100%;
+  max-width: 440px;
+  z-index: 1;
+  padding: 2.5rem;
+}
+
+.adminHeader {
+  text-align: center;
+  margin-bottom: 2rem;
+}
+
+.dangerIconBox,
+.successIconBox {
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 1rem;
+}
+
+.dangerIconBox {
+  background: rgba(244, 63, 94, 0.1);
+  border-radius: var(--radius-lg);
+  border: 1px solid rgba(244, 63, 94, 0.2);
+}
+
+.dangerIcon {
+  color: #f43f5e;
+}
+
+.successIconBox {
+  border-radius: 50%;
+  background: rgba(16, 185, 129, 0.12);
+  margin-bottom: 1.5rem;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.successIcon {
+  color: #34d399;
+}
+
+.adminTitle {
+  font-size: 1.8rem;
+  font-weight: 800;
+  margin-bottom: 0.5rem;
+}
+
+.adminText {
+  color: var(--color-text-2);
+  font-size: 0.9rem;
+}
+
+.formIconWrap {
+  position: relative;
+}
+
+.formInlineIcon {
+  position: absolute;
+  left: 1rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-text-3);
+}
+
+.paddedInput {
+  padding-left: 2.5rem;
+}
+
+.adminSubmit {
+  width: 100%;
+  justify-content: center;
+  padding: 0.8rem;
+  margin-top: 0.5rem;
+}
+
+.wideCenterButton {
+  width: 100%;
+  justify-content: center;
+}
+
+.donePanel {
+  text-align: center;
+  padding: 1rem 0;
+}
+
+.emailStrong {
+  color: var(--color-text);
+}
+
+.successMessage {
+  margin-bottom: 1.5rem;
+}
+
+.registerCard {
+  max-width: 520px;
+}
+
+.backButton {
+  position: absolute;
+  top: 1.5rem;
+  left: 1.5rem;
+  padding: 0.5rem;
+}
+
+.compactTitle {
+  font-size: 1.3rem;
+  margin-bottom: 0.25rem;
+}
+
+.primaryIcon {
+  color: var(--color-primary);
+}
+
+.violetIcon {
+  color: var(--color-violet);
+}
+
+.centeredButton {
+  justify-content: center;
+}
+
+.dividerSpacing {
+  margin: 1.25rem 0;
+}
+
+.googleWrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 0.5rem;
+}
+
+.googleButtonSlot {
+  min-height: 40px;
+}
+
+.reviewPanel {
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-2);
+  border-radius: var(--radius-md);
+  padding: 1.25rem;
+  margin-bottom: 1.5rem;
+  font-size: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.reviewRow {
+  display: flex;
+  justify-content: space-between;
+}
+
+.reviewRowGap {
+  gap: 1rem;
+}
+
+.reviewLabel {
+  color: var(--color-text-3);
+}
+
+.reviewValue {
+  color: var(--color-text);
+}
+
+.reviewValueRight {
+  color: var(--color-text);
+  text-align: right;
+}
+
+.reviewValueClamp {
+  max-width: 60%;
+  overflow-wrap: anywhere;
+}
+
+.reviewActions {
+  display: flex;
+  gap: 1rem;
+}
+
+.reviewActionButton {
+  flex: 1;
+  justify-content: center;
+}
+
+@keyframes slide-up {
+  from { opacity: 0; transform: translateY(20px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.logoWrap {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 2rem;
+  justify-content: center;
+}
+.logoIcon {
+  width: 44px; height: 44px;
+  border-radius: var(--radius-md);
+  background: var(--gradient-primary);
+  display: flex; align-items: center; justify-content: center;
+  color: #fff;
+  box-shadow: 0 4px 16px rgba(99,102,241,0.45);
+}
+.logoText {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 800;
+  background: var(--gradient-primary);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.title    { font-size: 1.5rem; font-weight: 800; text-align: center; margin-bottom: 0.3rem; }
+.subtitle { text-align: center; font-size: 0.875rem; color: var(--color-text-2); margin-bottom: 2rem; }
+
+.form { display: flex; flex-direction: column; gap: 1.1rem; }
+
+.inputWrap { position: relative; }
+.inputIcon {
+  position: absolute;
+  left: 0.9rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-text-3);
+  pointer-events: none;
+  z-index: 1;
+}
+.inputWithIcon  { padding-left: 2.6rem !important; }
+.inputWithTrail { padding-right: 2.6rem !important; }
+
+.eyeBtn {
+  position: absolute;
+  right: 0.9rem;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  color: var(--color-text-3);
+  cursor: pointer;
+  display: flex; align-items: center;
+  transition: color var(--transition-fast);
+}
+.eyeBtn:hover { color: var(--color-primary); }
+
+.forgotRow { text-align: right; }
+.forgotLink { font-size: 0.82rem; color: var(--color-primary-2); }
+.forgotLink:hover { color: var(--color-primary); }
+
+.submitBtn { width: 100%; justify-content: center; margin-top: 0.25rem; }
+
+.dividerRow {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.dividerLine { flex: 1; height: 1px; background: var(--color-border); }
+.dividerText { font-size: 0.75rem; color: var(--color-text-3); white-space: nowrap; }
+
+.oauthBtn { width: 100%; justify-content: center; }
+
+.switchRow { text-align: center; font-size: 0.85rem; color: var(--color-text-2); margin-top: 1.5rem; }
+.switchLink { color: var(--color-primary-2); font-weight: 600; }
+.switchLink:hover { color: var(--color-primary); }
+
+/* For register extra fields */
+.radioGroup { display: flex; flex-direction: column; gap: 0.6rem; }
+.radioOption {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-2);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+.radioOption:has(input:checked) {
+  border-color: var(--color-primary);
+  background: rgba(99,102,241,0.08);
+}
+.radioOption input { accent-color: var(--color-primary); width: 16px; height: 16px; }
+.radioLabel { font-size: 0.875rem; font-weight: 500; }
+.radioSub   { font-size: 0.75rem;  color: var(--color-text-3); }
+
+.developerSection {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1rem;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-2);
+  border-radius: var(--radius-md);
+}
+
+.developerHeading {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: var(--color-text);
+}
+
+.languageOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+
+.languageOption {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--color-border-2);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.languageOption:hover {
+  border-color: var(--color-primary-2);
+  color: var(--color-text);
+}
+
+.languageOptionSelected {
+  border-color: var(--color-primary);
+  background: rgba(99, 102, 241, 0.16);
+  color: var(--color-primary-2);
+}
+
+.stepIndicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-bottom: 1.5rem;
+}
+.step {
+  width: 28px; height: 28px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 0.75rem; font-weight: 700;
+  background: rgba(148,163,184,0.1);
+  color: var(--color-text-3);
+  border: 1px solid var(--color-border-2);
+  transition: all var(--transition-fast);
+}
+.step.active { background: var(--gradient-primary); color: #fff; border-color: transparent; box-shadow: 0 0 12px rgba(99,102,241,0.4); }
+.step.done   { background: rgba(16,185,129,0.15); color: #34d399; border-color: rgba(16,185,129,0.3); }
+.stepLine    { flex: 1; max-width: 40px; height: 1px; background: var(--color-border-2); }

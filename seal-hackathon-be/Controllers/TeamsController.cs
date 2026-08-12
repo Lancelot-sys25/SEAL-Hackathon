@@ -45,7 +45,14 @@ namespace SEAL.NET.Controllers
 
         [HttpGet("my-team")]
         public async Task<IActionResult> GetMyTeam()
-            => ToActionResult(await _teamService.GetMyTeamAsync(GetCurrentUserId()));
+        {
+            var result = await _teamService.GetMyTeamAsync(GetCurrentUserId());
+            if (result.Outcome == ServiceOutcome.NotFound)
+            {
+                return NoContent();
+            }
+            return ToActionResult(result);
+        }
 
         [HttpGet("mentoring")]
         [Authorize(Roles = "Mentor")]
@@ -97,23 +104,18 @@ namespace SEAL.NET.Controllers
         public async Task<IActionResult> RemoveMember(Guid teamId, Guid userId)
             => ToActionResult(await _teamService.RemoveMemberAsync(GetCurrentUserId(), teamId, userId));
 
-        [HttpGet("mentors")]
-        public async Task<IActionResult> GetMentors()
-            => ToActionResult(await _teamService.GetMentorsAsync());
+        // The mentor roster used to live here to feed a team leader's mentor picker,
+        // open to any signed-in user. Allocation is an organiser's job now, and the
+        // admin screen reads /api/admin/events/{id}/registered-mentors instead, so
+        // this only stood to hand every student a list of mentor email addresses.
 
         [HttpGet("{id}")]
         public async Task<IActionResult> GetTeamById(Guid id)
             => ToActionResult(await _teamService.GetTeamByIdAsync(GetCurrentUserId(), id, IsPrivileged()));
 
-        [HttpPost("my-team/mentor")]
-        [Authorize(Roles = "Member,TeamLeader")]
-        public async Task<IActionResult> AssignMentorToMyTeam([FromBody] ChooseMentorRequest request)
-            => ToActionResult(await _teamService.AssignMentorToMyTeamAsync(GetCurrentUserId(), request));
-
-        [HttpDelete("my-team/mentor")]
-        [Authorize(Roles = "Member,TeamLeader")]
-        public async Task<IActionResult> RemoveMentorFromMyTeam()
-            => ToActionResult(await _teamService.RemoveMentorFromMyTeamAsync(GetCurrentUserId()));
+        // The team-picks-its-own-mentor endpoints lived here. Allocation moved to
+        // POST /api/admin/mentors/assignments/round and .../assignments, which an
+        // organiser drives per round.
 
         [HttpGet("recruiting")]
         [Authorize(Roles = "Member,TeamLeader")]

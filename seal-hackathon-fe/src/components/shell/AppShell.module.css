@@ -1,0 +1,30 @@
+.shell { display: flex; min-height: 100dvh; background: var(--color-bg); }
+
+.main {
+  flex: 1;
+  min-height: 100dvh;
+  transition: margin-left var(--transition-base);
+  background: var(--color-bg);
+  position: relative;
+}
+
+.main::before {
+  content: '';
+  position: fixed;
+  top: -100px; right: -100px;
+  width: 800px; height: 800px;
+  background: radial-gradient(circle, rgba(99,102,241,0.04) 0%, rgba(139,92,246,0.02) 40%, transparent 70%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.content {
+  padding: 2rem;
+  position: relative;
+  z-index: 1;
+}
+
+@media (max-width: 768px) {
+  .main { margin-left: 0 !important; }
+  .content { padding: 1.25rem; }
+}
