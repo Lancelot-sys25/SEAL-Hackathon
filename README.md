@@ -4,91 +4,120 @@
 
 ### *Software Engineering hackAthon pLatform — from registration to ranking, one connected system.*
 
-Manage events, teams, submissions, judging, and leaderboards for university-scale hackathons — end to end.
+An end-to-end full-stack platform for orchestrating university-scale hackathons: multi-round event management, team matchmaking & chat, document submissions, conflict-of-interest-aware judging, statistical inter-rater reliability (**Krippendorff's α** & **ICC**), live leaderboards, and full audit analytics.
 
 <br/>
 
-[![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
-[![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
+[![Next.js](https://img.shields.io/badge/Next.js-16.2-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
+[![React](https://img.shields.io/badge/React-19.2-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![.NET](https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![TanStack Query](https://img.shields.io/badge/TanStack_Query-5-FF4154?style=for-the-badge&logo=reactquery&logoColor=white)](https://tanstack.com/query)
+[![Ant Design](https://img.shields.io/badge/Ant_Design-6-0170FE?style=for-the-badge&logo=antdesign&logoColor=white)](https://ant.design/)
+
+[![.NET](https://img.shields.io/badge/.NET-8.0-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://supabase.com/)
+[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker&logoColor=white)](./seal-hackathon-be/Dockerfile)
+[![Render](https://img.shields.io/badge/Render-Blueprint-46E3B7?style=for-the-badge&logo=render&logoColor=black)](./render.yaml)
+[![Swagger](https://img.shields.io/badge/OpenAPI-Swagger-85EA2D?style=for-the-badge&logo=swagger&logoColor=black)](https://swagger.io/)
+
+<br/>
+
+[✨ Highlights](#-key-highlights) · [📸 Showcase](#-visual-showcase) · [🏗 Architecture](#-system-architecture) · [🛠 Tech Stack](#-tech-stack) · [📡 API Overview](#-api-overview) · [🚀 Quick Start](#-getting-started) · [☁️ Deployment](#%EF%B8%8F-deployment)
+
+<br/>
+
+<img src="./Screen-shot-fe/%E1%BA%A3nh-fe1.png" alt="SEAL Hackathon Dashboard Overview" width="95%" />
 
 </div>
 
 ---
 
-## 📑 Table of Contents
+## 📊 At a Glance
 
-- [Overview](#-overview)
-- [Key Features](#-key-features)
-- [Tech Stack](#-tech-stack)
-- [Architecture](#-architecture)
-- [Project Structure](#-project-structure)
-- [Getting Started](#-getting-started)
-- [Environment Configuration](#-environment-configuration)
-- [API Documentation](#-api-documentation)
-- [Roles & Permissions](#-roles--permissions)
-- [Feature Matrix](#-feature-matrix)
-- [Roadmap](#-roadmap)
-- [Team](#-team)
+<div align="center">
+
+| Metric | Scale | Details |
+| :---: | :---: | :--- |
+| **REST API Controllers** | `28` | Modular ASP.NET Core 8 endpoints across Auth, Events, Teams, Judging, Analytics & Admin |
+| **Domain Models** | `29` | Relational PostgreSQL schema backed by **55** EF Core migrations |
+| **Frontend Routes** | `35+` | Dedicated portals for **Participants**, **Judges**, **Mentors**, and **Admins** |
+| **Reliability Engine** | `α + ICC` | Built-in **Krippendorff's Alpha**, **ICC** inter-rater analytics & **Conflict-of-Interest** guards |
+| **Deploy Ready** | `Docker + IaC` | Containerized API + `render.yaml` Blueprint (`/health` probe) + Vercel-ready Next.js frontend |
+
+</div>
 
 ---
 
 ## 🎯 Overview
 
-**SEAL** is a full-stack platform for running software-engineering hackathons at university scale. It covers the entire competition lifecycle:
+Running a large software engineering hackathon involves dozens of moving parts that typically fall apart across spreadsheets, forms, and chat threads. **SEAL** unifies the entire competition lifecycle into a single, auditable platform:
 
-> **Register → Form teams → Submit → Judge → Rank → Award**
+> **Register → Form Teams & Matchmake → Submit Projects → Assign Judges (COI-Checked) → Score & Lock → Analyze Consistency → Rank & Award**
 
-Organizers create events, configure rounds and judging criteria, and assign judges & mentors. Participants form teams, register for tracks, and submit their work. Judges score submissions against weighted criteria, and the system automatically computes rankings, detects scoring consistency, and publishes results — all in real time.
+- **Organizers & Admins** configure multi-round events, tracks, weighted criteria templates, round staff, and promotion rules — with full audit logging and analytics.
+- **Participants** form teams, discover teammates via matchmaking, collaborate through built-in team chat, upload documents, and track submissions & results.
+- **Mentors** review assigned teams, preview submissions/documents, and guide teams through dedicated mentor views.
+- **Judges** score submissions against weighted rubrics, provide feedback, lock scores, and rely on automatic ranking and inter-rater reliability checks.
 
 ---
 
-## ✨ Key Features
+## 📸 Visual Showcase
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <b>🔐 Authentication Portal</b><br/><br/>
+      <img src="./Screen-shot-fe/%E1%BA%A3nh-fe.png" alt="SEAL Hackathon Sign In Screen" width="100%" /><br/>
+      <sub>Split-screen dark-mode sign-in supporting Email/Password, Google OAuth & password recovery</sub>
+    </td>
+    <td width="50%" align="center">
+      <b>🧭 Interactive Swagger / OpenAPI</b><br/><br/>
+      <img src="./Screen-shot-be/%E1%BA%A3nh-be.png" alt="SEAL Hackathon Swagger API Docs" width="100%" /><br/>
+      <sub>28 REST API controller groups documented with JWT authentication & live testing</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## ✨ Key Highlights
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-**🔐 Authentication & Accounts**
-- Email/password + Google OAuth sign-in
-- JWT-based sessions with refresh
-- Role-based access (Admin, Judge, Mentor, User)
-- Password reset & profile management
+### 🎪 Event, Round & Track Engine
+- Multi-round events with independent deadlines & promotion thresholds
+- Track, category, prize, and round-staff management
+- Lifecycle controls: *Draft → Publish → Close Registration → Judging → Archive*
+- System-wide & per-user notification inbox
 
-**📅 Event & Round Management**
-- Create events with multiple rounds & tracks
-- Configurable deadlines, promotion rules & thresholds
-- Judge assignment per round
-- Poster & prize configuration
+### 👥 Teams, Matchmaking & Chat
+- Create/join teams, invite/kick members, register for tracks
+- Built-in **Matchmaking** to help solo participants find teams
+- Dedicated **Team Chat** workspace per team
+- **Mentor Portal** for assigned-team supervision and document review
 
-**👥 Team & Matchmaking**
-- Create/join teams, invite members
-- Register teams into tracks/categories
-- Mentor support & matchmaking to find teammates
+### 📤 Submissions & Document Hub
+- Submit repository, live demo, and report/presentation links
+- Document upload with strict server-side **File Validation** (`UploadedFileValidator`)
+- Pre-deadline editing and full submission history
 
 </td>
 <td width="50%" valign="top">
 
-**📤 Submissions & Documents**
-- Submit repo / demo / report links
-- Document upload, preview & cloud storage
-- Edit submissions before deadline
-- Full submission history
+### ⚖️ Research-Grade Judging & Integrity
+- Reusable **Criteria Templates** with weighted scoring rubrics
+- **Conflict-of-Interest (COI) Detection** (`ConflictOfInterest`) before/during judge assignment
+- **Krippendorff's Alpha (`KrippendorffAlpha`) & ICC** inter-rater consistency analysis
+- Score locking, judge feedback, **Judge Kick Requests**, automatic rankings & anonymized CSV export
 
-**⚖️ Judging & Scoring**
-- Weighted criteria-based scoring
-- Judge feedback & score locking
-- Automatic ranking generation
-- **ICC** inter-rater consistency analysis
-- CSV export of anonymized scores
-
-**📊 Results & Insights**
-- Live leaderboards & official results
-- Award management & announcements
-- Admin analytics & audit logs
-- 🤖 AI chatbot for rules & guidance
+### 🛡️ Production-Ready Security
+- **JWT Bearer** + secure Cookie auth (`SameSite=None` for cross-origin deploys)
+- **Google OAuth 2.0** (`Google.Apis.Auth`) & **BCrypt** password hashing
+- Custom **CSRF Origin Validation Middleware** (`CsrfOriginValidationMiddleware`)
+- Endpoint **Rate Limiting Policies** (`RateLimitPolicies`) & EF Core **Data Protection** key persistence
+- Comprehensive **Admin Audit Logs** for sensitive actions
 
 </td>
 </tr>
@@ -96,75 +125,114 @@ Organizers create events, configure rounds and judging criteria, and assign judg
 
 ---
 
-## 🛠 Tech Stack
-
-<div align="center">
-
-| Layer | Technologies |
-|-------|-------------|
-| **Frontend** | Next.js 16 (App Router) · React 19 · TypeScript · Framer Motion · Recharts · Ant Design · Lucide Icons |
-| **Backend** | ASP.NET Core (.NET 8) · Entity Framework Core 8 · ASP.NET Identity · JWT Bearer · AutoMapper · FluentValidation |
-| **Database** | PostgreSQL (Supabase) via Npgsql · Transaction-mode connection pooling |
-| **Auth** | JWT · Google OAuth · BCrypt password hashing |
-| **Tooling** | Swagger / Swashbuckle · ESLint · EF Core Migrations |
-
-</div>
-
----
-
-## 🏗 Architecture
+## 🏗 System Architecture
 
 ```mermaid
 flowchart LR
-    subgraph Client["🖥️ Frontend — Next.js 16"]
-        UI["React 19 UI<br/>App Router · Framer Motion · Recharts"]
+    subgraph Client["🖥️ Frontend — Next.js 16 (App Router)"]
+        direction TB
+        PORTALS["Role Portals<br/>/auth · /dashboard · /mentor · /admin"]
+        STATE["TanStack React Query 5<br/>Ant Design 6 · Framer Motion · Recharts"]
+        PORTALS --> STATE
     end
 
-    subgraph API["⚙️ Backend — ASP.NET Core 8"]
+    subgraph API["⚙️ Backend — ASP.NET Core 8 Web API"]
         direction TB
-        MW["Middleware<br/>JWT Auth · CSRF · Audit Log"]
-        CTRL["Controllers"]
-        SVC["Services (business logic)"]
-        REPO["Repositories (data access)"]
+        MW["Security Pipeline<br/>JWT · Google OAuth · CSRF Origin · Rate Limiter"]
+        CTRL["28 REST Controllers<br/>Swagger / OpenAPI · /health"]
+        SVC["27+ Domain Services<br/>COI Guard · Krippendorff's α · Ranking · Audit"]
+        REPO["Repositories & EF Core 8<br/>AutoMapper · FluentValidation"]
         MW --> CTRL --> SVC --> REPO
     end
 
-    subgraph Data["🗄️ Data & Services"]
-        DB[("PostgreSQL<br/>Supabase")]
-        MAIL["SMTP Email"]
-        OAUTH["Google OAuth"]
+    subgraph Infra["🗄️ Data & External Services"]
+        direction TB
+        DB[("PostgreSQL (Supabase)<br/>55 EF Core Migrations")]
+        OAUTH["Google OAuth 2.0"]
+        SMTP["SMTP Transactional Email"]
     end
 
-    UI -- "REST / JSON" --> MW
-    REPO -- "EF Core / Npgsql" --> DB
-    SVC --> MAIL
-    MW --> OAUTH
+    STATE -- "HTTPS REST / JSON" --> MW
+    REPO -- "Npgsql (Pooler)" --> DB
+    MW -.-> OAUTH
+    SVC -.-> SMTP
 ```
 
-The backend follows a clean **Controller → Service → Repository** layering with DTOs and AutoMapper, keeping business logic isolated from data access and HTTP concerns.
+The backend enforces a clean **Controller → Service (`ServiceResult<T>`) → Repository** architecture with DTOs, AutoMapper, and FluentValidation — keeping domain rules (scoring weights, COI checks, promotion thresholds, audit trails) completely decoupled from HTTP transport and persistence.
+
+---
+
+## 🛠 Tech Stack
+
+| Layer | Technologies & Libraries |
+| :--- | :--- |
+| **Frontend** | Next.js `16.2` (App Router) · React `19.2` · TypeScript `5` · TanStack React Query `5` · Ant Design `6` · Framer Motion `12` · Recharts `3` · Lucide React · Day.js |
+| **Backend** | ASP.NET Core `8.0` · Entity Framework Core `8` · ASP.NET Core Identity · AutoMapper · FluentValidation · Swashbuckle (Swagger/OpenAPI) |
+| **Database** | PostgreSQL (Supabase) via Npgsql `8` · SQLite / InMemory providers for lightweight testing |
+| **Security & Auth** | JWT Bearer · Google OAuth (`Google.Apis.Auth`) · BCrypt.Net · CSRF Origin Validation Middleware · Rate Limiting · EF Core Data Protection |
+| **DevOps & Hosting** | Docker (multi-stage .NET 8 build) · Render Blueprint (`render.yaml`) · Vercel (Frontend) · GitHub |
 
 ---
 
 ## 📁 Project Structure
 
-```
+```text
 SEAL-Hackathon/
-├── seal-hackathon-fe/            # Next.js frontend
+├── seal-hackathon-fe/                 # Next.js 16 + React 19 Frontend
 │   ├── src/
-│   │   ├── app/                  # App Router pages & routes
-│   │   ├── components/           # Feature components (auth, landing, dashboard, …)
-│   │   └── lib/                  # API client & helpers
-│   └── public/images/            # Media assets (banners, illustrations)
+│   │   ├── app/
+│   │   │   ├── auth/                  # Login, Register, Forgot Password
+│   │   │   ├── dashboard/             # Participant & Judge workspace (18+ modules)
+│   │   │   ├── mentor/                # Mentor team & document review portal
+│   │   │   └── admin/                 # Full organizer console (15+ modules)
+│   │   ├── components/                # Reusable UI & feature components
+│   │   └── lib/                       # API clients, query hooks & utilities
+│   ├── public/                        # Static assets & illustrations
+│   ├── .env.example                   # Frontend environment template
+│   └── package.json
 │
-└── seal-hackathon-be/            # ASP.NET Core backend
-    ├── Controllers/              # REST endpoints (Events, Teams, Scores, …)
-    ├── Services/                 # Business logic
-    ├── Repositories/             # EF Core data access
-    ├── Models/ · DTOs/           # Entities & data transfer objects
-    ├── Middleware/               # JWT, CSRF, audit logging
-    ├── Migrations/               # EF Core schema migrations
-    └── appsettings.json          # Configuration (use User Secrets for prod!)
+├── seal-hackathon-be/                 # ASP.NET Core 8 Web API
+│   ├── Controllers/                   # 28 REST API controllers
+│   ├── Services/                      # Domain services, COI guard, Krippendorff's α, rate limits
+│   ├── Repositories/                  # EF Core data access layer
+│   ├── Models/ & DTOs/                # 29 domain entities & request/response contracts
+│   ├── Middleware/                    # CsrfOriginValidationMiddleware
+│   ├── Migrations/                    # 55 EF Core schema migrations
+│   ├── Dockerfile                     # Production container image
+│   ├── .env.example                   # Backend environment template
+│   └── SEAL.NET.csproj
+│
+├── Screen-shot-fe/                    # Frontend UI screenshots
+├── Screen-shot-be/                    # Backend Swagger screenshots
+└── render.yaml                        # Render Blueprint (IaC) with /health check
 ```
+
+---
+
+## 📡 API Overview
+
+All **28 REST controllers** are exposed under `/api/*` and auto-documented via Swagger at `https://localhost:7266/swagger` (plus a `/health` probe endpoint for production monitoring).
+
+| Domain | Controllers |
+| :--- | :--- |
+| **🔐 Auth & Users** | `AuthController`, `AdminUsersController`, `NotificationsController` |
+| **🎪 Events & Structure** | `EventsController`, `RoundsController`, `AdminRoundsController`, `AdminRoundStaffController`, `TracksController`, `CategoriesController`, `PrizesController` |
+| **👥 Teams & Collaboration** | `TeamsController`, `AdminTeamsController`, `MatchmakingController`, `TeamChatController`, `MentorController`, `AdminMentorsController` |
+| **📤 Submissions & Files** | `SubmissionsController`, `DocumentsController` |
+| **⚖️ Judging & Ranking** | `CriteriaController`, `CriteriaTemplatesController`, `JudgeAssignmentsController`, `JudgeDashboardController`, `JudgeKickRequestsController`, `ScoresController`, `RankingController` |
+| **📊 Analytics & Governance** | `AnalyticsController`, `AdminAnalyticsController`, `AdminAuditLogsController` |
+
+---
+
+## 👤 Roles & Portals
+
+| Role | Portal Route | Key Capabilities |
+| :--- | :--- | :--- |
+| **🛡️ Admin** | `/admin/*` | Manage events, rounds, tracks, criteria templates, round staff, judges, mentors, prizes, system notifications, analytics & audit logs |
+| **⚖️ Judge** | `/dashboard/judging/*` | View assigned submissions, score against weighted criteria, add feedback, lock scores, submit kick requests |
+| **🧭 Mentor** | `/mentor/*` | Monitor assigned teams, review team submissions and shared documents |
+| **👨‍💻 Participant / Team** | `/dashboard/*` | Register for events, create/join teams, use matchmaking & team chat, upload documents, submit projects, view rankings |
+| **👋 Guest** | `/auth/*` | Browse public events and create an account via email or Google OAuth |
 
 ---
 
@@ -172,214 +240,175 @@ SEAL-Hackathon/
 
 ### Prerequisites
 
-- **Node.js** 20+ and npm
-- **.NET SDK** 8.0+
-- A **PostgreSQL** database (or a Supabase project)
+- **Node.js** `20+` and `npm`
+- **.NET SDK** `8.0+`
+- **PostgreSQL** `15+` (or a free [Supabase](https://supabase.com/) database)
 
-### 1️⃣ Backend — `seal-hackathon-be`
+### 1️⃣ Clone the Repository
+
+```bash
+git clone https://github.com/Lancelot-sys25/SEAL-Hackathon.git
+cd SEAL-Hackathon
+```
+
+### 2️⃣ Configure & Run the Backend (`seal-hackathon-be`)
 
 ```bash
 cd seal-hackathon-be
 
-# Restore & build
-dotnet restore
+# Copy environment template and fill in your credentials
+cp .env.example .env
 
-# Apply database migrations
+# Restore packages & apply EF Core migrations
+dotnet restore
 dotnet ef database update
 
-# Run the API (https://localhost:7266)
+# Start the API server (default: https://localhost:7266)
 dotnet run
 ```
 
-Swagger UI will be available at **`https://localhost:7266/swagger`**.
+> 📖 Once running, open **`https://localhost:7266/swagger`** for interactive API docs and **`https://localhost:7266/health`** to verify service health.
 
-### 2️⃣ Frontend — `seal-hackathon-fe`
+### 3️⃣ Configure & Run the Frontend (`seal-hackathon-fe`)
 
 ```bash
 cd seal-hackathon-fe
 
-# Install dependencies
-npm install
+# Copy environment template
+cp .env.example .env.local
 
-# Start the dev server (http://localhost:3000)
+# Set NEXT_PUBLIC_API_BASE_URL=https://localhost:7266/api in .env.local
+
+# Install dependencies & start dev server
+npm install
 npm run dev
 ```
 
-Open **[http://localhost:3000](http://localhost:3000)** in your browser. 🎉
+> 🎉 Open **[http://localhost:3000](http://localhost:3000)** in your browser.
 
 ---
 
 ## 🔧 Environment Configuration
 
 > [!WARNING]
-> **Never commit real secrets.** Move connection strings, JWT keys, OAuth credentials, and SMTP passwords out of `appsettings.json` and into **User Secrets** or environment variables for anything beyond local development.
-
-**Backend** (`appsettings.json` / User Secrets):
-
-| Key | Description |
-|-----|-------------|
-| `ConnectionStrings:DefaultConnection` | PostgreSQL/Supabase connection string (use the **transaction pooler**, port `6543`) |
-| `Jwt:Key` | Signing key (≥ 32 chars, never the placeholder in production) |
-| `Google:ClientId` | Google OAuth client ID |
-| `Email:Smtp:*` | SMTP host / credentials for transactional email |
-
-> 💡 **Connection pooling tip:** When using the Supabase pooler, prefer transaction mode (`Port=6543`) with `Maximum Pool Size`, `No Reset On Close=true`, and `Max Auto Prepare=0` to avoid exhausting the session-mode client limit.
-
----
-
-## 📖 API Documentation
-
-Interactive API docs are auto-generated with **Swagger**. With the backend running, browse to:
-
-```
-https://localhost:7266/swagger
-```
-
-Representative endpoint groups: `Auth`, `Events`, `Rounds`, `Categories`, `Teams`, `Submissions`, `Scores`, `Ranking`, `JudgeAssignments`, `Mentor`, `Matchmaking`, `Notifications`, `Prizes`, `Documents`, and `Admin*` (analytics, audit logs, users, teams).
-
----
-
-## 👤 Roles & Permissions
-
-| Role | Capabilities |
-|------|-------------|
-| **🛡️ Admin** | Create/manage events, tracks, judges, prizes; publish results; view analytics & audit logs |
-| **⚖️ Judge** | Score submissions, leave feedback, lock scores, view assigned rounds |
-| **🧭 Mentor** | Support and preview assigned teams |
-| **👨‍💻 User / Team** | Register, form/join teams, submit projects, track results |
-| **👋 Guest** | Browse public events, register an account |
-
----
-
-## 🗂 Feature Matrix
+> **Never commit real secrets.** Use `.env` / `.env.local`, `.NET User Secrets`, or your cloud provider's secret manager for database credentials, JWT keys, OAuth client IDs, and SMTP passwords.
 
 <details>
-<summary><b>Click to expand the full feature specification</b></summary>
+<summary><b>⚙️ Backend Environment Variables (<code>seal-hackathon-be/.env.example</code>)</b></summary>
 
-### 1. Authentication & User Profile
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-AUTH-01 | Register a new account with email and password | Guest |
-| FE-AUTH-02 | Login and logout of the system | User, Admin |
-| FE-AUTH-03 | Reset password and email | Guest, User |
-| FE-AUTH-04 | View & update profile, account & notification settings | User, Admin |
+| Variable | Required | Description |
+| :--- | :---: | :--- |
+| `ASPNETCORE_ENVIRONMENT` | Yes | `Development` or `Production` |
+| `DATABASE_URL` | Yes | PostgreSQL / Supabase connection string (prefer transaction pooler port `6543` in prod) |
+| `Jwt__Key` | Yes | Cryptographic signing secret (`≥ 32` characters) |
+| `Jwt__Issuer` / `Jwt__Audience` | Yes | Defaults: `SEAL.API` / `SEAL.API.Users` |
+| `Jwt__ExpireDays` | No | Token lifetime in days (default: `7`) |
+| `Auth__CookieSameSite` | Prod | Set `None` when frontend and backend are on different domains |
+| `Cors__AllowedOrigins__0` | Yes | Allowed frontend origin (e.g. `https://your-app.vercel.app`) |
+| `AdminBootstrap__Enabled` | No | Set `false` in production after initial admin setup |
+| `Email__Smtp__*` | Optional | SMTP host, port (`587`), SSL, username, password, sender info |
 
-### 2. Dashboard & General
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-DASH-01 | Dashboard overview (main landing after login) | User, Admin, Judge, Mentor |
-| FE-DASH-03 | Per-user notifications | User, Judge, Mentor, Admin |
-| FE-DASH-04 | System-wide notifications | Admin |
-| FE-DASH-05 | Theme & language switching | User |
+</details>
 
-### 3. Document Management
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-DOC-01 | Upload documents | User |
-| FE-DOC-02 | Search / list documents with filters | User, Judge, Admin |
-| FE-DOC-03 | View document detail | User, Judge, Admin |
-| FE-DOC-04 | Edit document metadata | User, Admin |
-| FE-DOC-05 | Delete document | User, Admin |
-| FE-DOC-06 | Download document | User, Judge, Mentor |
-| FE-DOC-07 | Share document | User, Admin |
+<details>
+<summary><b>🎨 Frontend Environment Variables (<code>seal-hackathon-fe/.env.example</code>)</b></summary>
 
-### 4. Cloud Storage
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-CLD-01 | Upload to cloud | System, User |
-| FE-CLD-02 | Upload progress indicator | User |
-| FE-CLD-03 | Preview document before submitting | User, Judge, Mentor |
-
-### 5. Event Management
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-EVT-01 | Create event | Admin |
-| FE-EVT-02 | Manage & update event info | Admin |
-| FE-EVT-03 | Create rounds | Admin |
-| FE-EVT-04 | Configure rounds | Admin |
-| FE-EVT-05 | Promotion rules | Admin |
-| FE-EVT-06 | Judge assignment | Admin |
-| FE-EVT-07 | Deadline configuration | Admin |
-
-### 6. Track / Category Management
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-TRC-01 | Create track | Admin |
-| FE-TRC-02 | Assign mentors to a track | Admin |
-| FE-TRC-03 | Manage categories | Admin |
-
-### 7. Team Management
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-TEA-01 | Create team | User |
-| FE-TEA-02 | Invite members | Leader |
-| FE-TEA-03 | Register team into a track | Leader |
-| FE-TEA-04 | Manage team info | Leader |
-| FE-TEA-05 | Kick member | Leader |
-| FE-TEA-06 | Leave team | Member |
-| FE-TEA-07 | Preview & support team | Mentor |
-
-### 8. Submission Management
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-SUB-01 | Submit project repository link | Team Leader |
-| FE-SUB-02 | Submit demo link | Team Leader |
-| FE-SUB-03 | Submit report / presentation link | Team Leader |
-| FE-SUB-04 | Update submission before deadline | Team Leader |
-| FE-SUB-05 | View submission history & details | Team Leader, Judge |
-
-### 9. Judging & Scoring
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-JSRC-01 | Score submissions per criterion | Judge |
-| FE-JSRC-02 | Calculate scores using criterion weights | System |
-| FE-JSRC-03 | Add feedback comments | Judge |
-| FE-JSRC-04 | Finalize & lock scores | Judge |
-| FE-JSRC-05 | Generate rankings | System, Admin |
-| FE-JSRC-06 | Eliminate rule-violating teams | Admin |
-| FE-JSRC-07 | Record system actions (audit) | System |
-
-### 10. Research / Analytics
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-RSA-01 | Inter-rater consistency analysis (ICC) | Admin |
-| FE-RSA-02 | Export anonymized scoring data (CSV) | Judge, Admin |
-
-### 11. Prize & Announcement
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-PRAN-01 | Award management | Admin |
-| FE-PRAN-02 | Publish official results | Admin |
-| FE-PRAN-03 | Export ranking | Admin |
-| FE-PRAN-04 | Result notifications | Admin, System |
-
-### 12. AI Chatbot
-| Code | Description | Actor |
-| --- | --- | --- |
-| FE-AI-01 | Registration assistance | System |
-| FE-AI-02 | Competition rules Q&A | System |
-| FE-AI-03 | Prize structure info | System |
-| FE-AI-04 | Find teams & mentors | System |
+| Variable | Required | Description |
+| :--- | :---: | :--- |
+| `NEXT_PUBLIC_API_BASE_URL` | Yes | Backend API base URL (e.g. `https://your-service.onrender.com/api`) |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Optional | Google OAuth 2.0 Client ID for Google sign-in |
 
 </details>
 
 ---
 
-## 🗺 Roadmap
+## ☁️ Deployment
 
-- [x] Core event, team & submission lifecycle
-- [x] Weighted judging & automatic ranking
-- [x] Google OAuth & role-based access
-- [x] Admin analytics & audit logging
-- [ ] Real-time notifications (WebSockets)
-- [ ] Enhanced AI chatbot with retrieval
-- [ ] Public API & webhooks
+### 🐳 Run Backend with Docker
+
+```bash
+cd seal-hackathon-be
+docker build -t seal-hackathon-be .
+docker run -p 8080:8080 --env-file .env seal-hackathon-be
+```
+
+### 🚀 One-Click Cloud Stack (Render + Vercel + Supabase)
+
+1. **Database:** Provision a PostgreSQL instance on **Supabase** and copy its connection string.
+2. **Backend (Render):** Connect this repository on [Render](https://render.com/) — it will automatically detect [`render.yaml`](./render.yaml), build the Docker image in `seal-hackathon-be/`, and monitor `/health`. Fill in the `sync: false` secrets (`DATABASE_URL`, `Jwt__Key`, `Cors__AllowedOrigins__0`, SMTP).
+3. **Frontend (Vercel):** Import `seal-hackathon-fe/` into [Vercel](https://vercel.com/), set `NEXT_PUBLIC_API_BASE_URL` to your Render API URL, and deploy.
 
 ---
 
-## 👨‍💻 Team
+## 🗂 Feature Specification Matrix
 
-Built by the **SEAL** team for **SWP391** — Software Engineering Project.
+<details>
+<summary><b>📋 Click to expand all 12 functional modules & requirement codes</b></summary>
+
+### 1. Authentication & User Profile
+| Code | Description | Actor |
+| :--- | :--- | :--- |
+| `FE-AUTH-01` | Register a new account with email and password | Guest |
+| `FE-AUTH-02` | Login and logout (Email/Password & Google OAuth) | User, Admin |
+| `FE-AUTH-03` | Reset password via email | Guest, User |
+| `FE-AUTH-04` | View & update profile, account & notification settings | User, Admin |
+
+### 2. Dashboard & Notifications
+| Code | Description | Actor |
+| :--- | :--- | :--- |
+| `FE-DASH-01` | Dashboard overview with live KPIs & quick actions | User, Admin, Judge, Mentor |
+| `FE-DASH-03` | Per-user notification inbox | User, Judge, Mentor, Admin |
+| `FE-DASH-04` | System-wide announcements & broadcasts | Admin |
+| `FE-DASH-05` | Theme & language preferences | User |
+
+### 3. Document Management & Cloud Storage
+| Code | Description | Actor |
+| :--- | :--- | :--- |
+| `FE-DOC-01..07` | Upload, filter/search, inspect, edit metadata, delete, download & share documents | User, Judge, Mentor, Admin |
+| `FE-CLD-01..03` | Cloud upload with progress indicator & pre-submission preview | System, User, Judge, Mentor |
+
+### 4. Event, Round & Track Management
+| Code | Description | Actor |
+| :--- | :--- | :--- |
+| `FE-EVT-01..07` | Create/manage events, multi-round setup, promotion rules, judge assignment & deadlines | Admin |
+| `FE-TRC-01..03` | Create tracks, assign mentors to tracks & manage categories | Admin |
+
+### 5. Teams, Matchmaking & Mentorship
+| Code | Description | Actor |
+| :--- | :--- | :--- |
+| `FE-TEA-01..07` | Create/manage teams, invite/kick/leave members, track registration, matchmaking, team chat & mentor review | User, Leader, Member, Mentor |
+
+### 6. Submissions
+| Code | Description | Actor |
+| :--- | :--- | :--- |
+| `FE-SUB-01..05` | Submit repo/demo/report links, pre-deadline updates & full submission history | Team Leader, Judge |
+
+### 7. Judging, Scoring & Integrity Analytics
+| Code | Description | Actor |
+| :--- | :--- | :--- |
+| `FE-JSRC-01..07` | Weighted criterion scoring, COI checks, feedback, score locking, ranking, disqualifications & audit trails | Judge, System, Admin |
+| `FE-RSA-01..02` | Inter-rater consistency analysis (**ICC** & **Krippendorff's α**) and anonymized CSV export | Judge, Admin |
+
+### 8. Prizes, Announcements & AI Assistance
+| Code | Description | Actor |
+| :--- | :--- | :--- |
+| `FE-PRAN-01..04` | Award management, official results publishing, ranking export & notifications | Admin, System |
+| `FE-AI-01..04` | Competition guidance, rules Q&A, prize info & team/mentor discovery | System |
+
+</details>
+
+---
+
+## 👨‍💻 Contributors
+
+Built by the **SEAL** team as a capstone **SWP391 — Software Engineering Project**:
+
+- **Nguyen Hoang Phuc** ([@Lancelot-sys25](https://github.com/Lancelot-sys25))
+- **Hoang Bao Phuc** ([@hbphucc](https://github.com/hbphucc))
+- **Pham Duy Khanh** ([@RyanPham02](https://github.com/RyanPham02))
+- **Huu Phuoc** ([@HuuPhuoc-NH](https://github.com/HuuPhuoc-NH))
+
+---
 
 <div align="center">
 
