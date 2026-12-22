@@ -12,6 +12,7 @@ namespace SEAL.NET.Data
             var userManager = serviceProvider.GetRequiredService<UserManager<ApplicationUser>>();
             var configuration = serviceProvider.GetRequiredService<IConfiguration>();
             var context = serviceProvider.GetRequiredService<ApplicationDbContext>();
+            var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseSeeder");
 
             // 1. Ensure __EFMigrationsHistory exists
             await context.Database.ExecuteSqlRawAsync(
@@ -21,27 +22,16 @@ namespace SEAL.NET.Data
                     CONSTRAINT ""PK___EFMigrationsHistory"" PRIMARY KEY (""MigrationId"")
                 );");
 
-            // 2. Insert baseline migrations if not present
+            // 2. A database created before migrations were tracked already has the tables,
+            // so record InitialPostgres as applied instead of creating them again. An
+            // empty database has no Users table and runs every migration.
             await context.Database.ExecuteSqlRawAsync(
                 @"INSERT INTO ""__EFMigrationsHistory"" (""MigrationId"", ""ProductVersion"")
-                  VALUES ('20260608123248_StoreUserProfileEnumsAsText', '8.0.27')
-                  ON CONFLICT (""MigrationId"") DO NOTHING;");
-            
-            await context.Database.ExecuteSqlRawAsync(
-                @"INSERT INTO ""__EFMigrationsHistory"" (""MigrationId"", ""ProductVersion"")
-                  VALUES ('20260610041636_InitialPostgres', '8.0.27')
-                  ON CONFLICT (""MigrationId"") DO NOTHING;");
-            
-            await context.Database.ExecuteSqlRawAsync(
-                @"INSERT INTO ""__EFMigrationsHistory"" (""MigrationId"", ""ProductVersion"")
-                  VALUES ('20260615154609_AddKickRequestsAndJudgeTeam', '8.0.27')
+                  SELECT '20260610041636_InitialPostgres', '8.0.27'
+                  WHERE to_regclass('""Users""') IS NOT NULL
                   ON CONFLICT (""MigrationId"") DO NOTHING;");
 
-            // Ensure IsCompleted exists in Rounds table
-            await context.Database.ExecuteSqlRawAsync(
-                @"ALTER TABLE ""Rounds"" ADD COLUMN IF NOT EXISTS ""IsCompleted"" boolean NOT NULL DEFAULT false;");
-
-            // 3. Run pending migrations (e.g. AddFinalRankAndPrize)
+            // 3. Run pending migrations
             await context.Database.MigrateAsync();
 
             string[] roles =
@@ -120,7 +110,7 @@ namespace SEAL.NET.Data
                 {
                     foreach (var error in result.Errors)
                     {
-                        Console.WriteLine($"Seed admin error: {error.Description}");
+                        logger.LogError("Could not create the first admin: {Reason}", error.Description);
                     }
                 }
             }

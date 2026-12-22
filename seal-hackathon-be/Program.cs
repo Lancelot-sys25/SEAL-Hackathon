@@ -3,12 +3,15 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Npgsql;
+using Prometheus;
 using SEAL.NET.Data;
 using SEAL.NET.Helpers;
+using SEAL.NET.Middleware;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Repositories.Implementations;
 using SEAL.NET.Repositories.Interfaces;
@@ -21,6 +24,25 @@ using System.Security.Claims;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// One JSON object per line, so the host's log search can filter on fields.
+if (!builder.Environment.IsDevelopment())
+{
+    builder.Logging.ClearProviders();
+    builder.Logging.AddJsonConsole(options => options.IncludeScopes = true);
+}
+
+// The framework's own request lines include the query string, and searches put names and
+// emails there. RequestLoggingMiddleware writes a line without it.
+builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Warning);
+
+// Only the request metrics below, not every counter the runtime offers.
+Metrics.SuppressDefaultMetrics(new SuppressDefaultMetricOptions
+{
+    SuppressMeters = true,
+    SuppressEventCounters = true
+});
 
 var connectionString =
     builder.Configuration.GetConnectionString("DefaultConnection")
@@ -200,9 +222,8 @@ builder.Services.AddRateLimiter(options =>
 
     options.OnRejected = async (context, cancellationToken) =>
     {
-        context.HttpContext.Response.ContentType = "application/json";
-        await context.HttpContext.Response.WriteAsync(
-            "{\"message\":\"Too many attempts. Wait a minute and try again.\"}",
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new ApiError("TooManyRequests", "Too many attempts. Wait a minute and try again."),
             cancellationToken);
     };
 });
@@ -222,6 +243,23 @@ builder.Services.AddCors(options =>
 });
 
 builder.Services.AddControllers()
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        // Leaves empty 4xx responses empty, so UseStatusCodePages below gives them the
+        // same body as everything else.
+        options.SuppressMapClientErrors = true;
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var errors = context.ModelState
+                .Where(entry => entry.Value!.Errors.Count > 0)
+                .ToDictionary(
+                    entry => entry.Key,
+                    entry => entry.Value!.Errors.Select(e => e.ErrorMessage).ToArray());
+
+            return new BadRequestObjectResult(new ApiError(
+                "ValidationFailed", string.Join(" ", errors.Values.SelectMany(m => m)), errors));
+        };
+    })
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
@@ -261,36 +299,47 @@ builder.Services.AddSwaggerGen(options =>
 
 var app = builder.Build();
 
+app.UseMiddleware<RequestLoggingMiddleware>();
+
+// Outside the handler below, so a failed request is counted as the 500 it becomes.
+app.UseHttpMetrics();
+
 app.Use(async (context, next) =>
 {
     try
     {
         await next();
     }
+    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+    {
+        // The browser left before the answer was ready. Nothing failed.
+        context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+    }
     catch (Exception ex)
     {
-        var traceId = System.Diagnostics.Activity.Current?.Id ?? context.TraceIdentifier;
-
         var logger = context.RequestServices.GetRequiredService<ILoggerFactory>()
             .CreateLogger("UnhandledException");
-        logger.LogError(ex, "Unhandled exception while processing {Method} {Path} (traceId: {TraceId})",
-            context.Request.Method, context.Request.Path, traceId);
+        logger.LogError(ex, "Unhandled exception while processing {Method} {Path}",
+            context.Request.Method, context.Request.Path);
 
         if (context.Response.HasStarted)
             throw;
 
-        context.Response.ContentType = "application/json";
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
 
-        var env = context.RequestServices.GetRequiredService<IWebHostEnvironment>();
-        var response = new
+        await context.Response.WriteAsJsonAsync(ApiError.FromStatus(context.Response.StatusCode) with
         {
-            message = env.IsDevelopment() ? ex.ToString() : "An unexpected error occurred. Please contact support.",
-            traceId = traceId
-        };
-
-        await context.Response.WriteAsJsonAsync(response);
+            Details = app.Environment.IsDevelopment() ? ex.ToString() : null,
+            TraceId = context.TraceIdentifier
+        });
     }
+});
+
+// Refusals that come without a body: not signed in, wrong role, unknown route.
+app.UseStatusCodePages(context =>
+{
+    var response = context.HttpContext.Response;
+    return response.WriteAsJsonAsync(ApiError.FromStatus(response.StatusCode));
 });
 
 using (var scope = app.Services.CreateScope())
@@ -309,7 +358,7 @@ app.UseHttpsRedirection();
 
 app.UseCors("AllowFrontend");
 
-app.UseMiddleware<SEAL.NET.Middleware.CsrfOriginValidationMiddleware>();
+app.UseMiddleware<CsrfOriginValidationMiddleware>();
 
 app.UseRateLimiter();
 app.UseAuthentication();
@@ -334,6 +383,7 @@ app.MapGet("/health", async (ApplicationDbContext dbContext, ILoggerFactory logg
     }
 }).AllowAnonymous();
 
+app.MapProtectedMetrics();
 app.MapControllers();
 
 app.Run();
@@ -364,6 +414,11 @@ static async Task SeedDatabaseOnStartupAsync(WebApplication app, IServiceProvide
         try
         {
             await DbSeeder.SeedRolesAndAdminAsync(serviceProvider);
+            if (app.Configuration.GetValue<bool>("DemoData:Enabled"))
+            {
+                await ActivatorUtilities.CreateInstance<DemoSeeder>(serviceProvider)
+                    .SeedAsync(app.Configuration["DemoData:Password"]);
+            }
             return;
         }
         catch (PostgresException ex) when (IsSupabasePoolLimit(ex) && attempt < delays.Length)
@@ -423,3 +478,6 @@ static bool IsTransientNetworkFailure(Exception ex)
     }
     return false;
 }
+
+/// <summary>Lets the tests start the real application.</summary>
+public partial class Program;

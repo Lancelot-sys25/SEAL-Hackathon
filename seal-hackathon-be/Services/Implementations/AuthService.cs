@@ -70,7 +70,7 @@ namespace SEAL.NET.Services.Implementations
                     out var languagesCsv,
                     out var languagesError))
             {
-                return ServiceResult.BadRequestBody(new { message = languagesError });
+                return ServiceResult.BadRequest(languagesError!);
             }
 
             if (string.IsNullOrWhiteSpace(languagesCsv))
@@ -117,7 +117,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.CreateAsync(user, model.Password);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             if (!await _roleManager.RoleExistsAsync("Member"))
                 await _roleManager.CreateAsync(new IdentityRole<Guid>("Member"));
@@ -210,7 +210,7 @@ namespace SEAL.NET.Services.Implementations
                     var createResult = await _userManager.CreateAsync(user);
                     if (!createResult.Succeeded)
                     {
-                        return ServiceResult.BadRequestBody(createResult.Errors);
+                        return ServiceResult.BadRequest(createResult.Errors);
                     }
 
                     if (!await _roleManager.RoleExistsAsync("Member"))
@@ -253,7 +253,7 @@ namespace SEAL.NET.Services.Implementations
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Google authentication failed.");
-                return ServiceResult.ServerError($"An error occurred during Google authentication: {ex.Message}");
+                return ServiceResult.ServerError("Could not sign in with Google. Please try again.");
             }
         }
 
@@ -323,7 +323,7 @@ namespace SEAL.NET.Services.Implementations
 
             if (!DeveloperProfileOptions.TryNormalizeLanguages(request.ProgrammingLanguages, out var languagesCsv, out var languagesError))
             {
-                return ServiceResult.BadRequestBody(new { message = languagesError });
+                return ServiceResult.BadRequest(languagesError!);
             }
 
             user.FullName = request.FullName.Trim();
@@ -334,7 +334,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             var roles = await _userManager.GetRolesAsync(user);
 
@@ -396,7 +396,7 @@ namespace SEAL.NET.Services.Implementations
                     if (!result.Succeeded)
                     {
                         await transaction.RollbackAsync();
-                        return ServiceResult.BadRequestBody(result.Errors);
+                        return ServiceResult.BadRequest(result.Errors);
                     }
 
                     await transaction.CommitAsync();
@@ -493,7 +493,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             return ServiceResult.Ok(new
             {
@@ -513,7 +513,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             // ChangePasswordAsync rotates the SecurityStamp, which invalidates every existing
             // token for this user. Re-issue this browser's auth cookie with the new stamp.
@@ -521,6 +521,8 @@ namespace SEAL.NET.Services.Implementations
 
             return ServiceResult.OkMessage("Password changed successfully.");
         }
+
+        private const string OtpEmailFailedMessage = "Could not send the email. Please try again later.";
 
         public async Task<ServiceResult> ForgotPasswordAsync(ForgotPasswordRequest model)
         {
@@ -552,13 +554,13 @@ namespace SEAL.NET.Services.Implementations
             {
                 _logger.LogError(ex, "Password-reset OTP email could not be sent (configuration error).");
                 await ClearPasswordResetOtpAsync(user);
-                return ServiceResult.ServerError(ex.Message);
+                return ServiceResult.ServerError(OtpEmailFailedMessage);
             }
             catch (SmtpException ex)
             {
                 _logger.LogError(ex, "Password-reset OTP email could not be sent (SMTP failure).");
                 await ClearPasswordResetOtpAsync(user);
-                return ServiceResult.ServerError("Could not send OTP email. Please check Gmail SMTP credentials.");
+                return ServiceResult.ServerError(OtpEmailFailedMessage);
             }
 
             return ServiceResult.Ok(new { message = "If the email exists, an OTP has been sent." });
@@ -594,7 +596,7 @@ namespace SEAL.NET.Services.Implementations
             var result = await _userManager.ResetPasswordAsync(user, resetToken, model.NewPassword);
 
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             await ClearPasswordResetOtpAsync(user);
 
@@ -719,7 +721,7 @@ namespace SEAL.NET.Services.Implementations
             user.RequestedRole = role;
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             return ServiceResult.OkMessage($"Role request for {role} submitted successfully.");
         }

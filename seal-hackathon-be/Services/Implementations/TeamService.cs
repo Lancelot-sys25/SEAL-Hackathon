@@ -6,6 +6,7 @@ using SEAL.NET.Models.Entities;
 using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
+using System.Data;
 
 namespace SEAL.NET.Services.Implementations
 {
@@ -45,6 +46,13 @@ namespace SEAL.NET.Services.Implementations
                 .FirstOrDefaultAsync();
         }
 
+        private const string AmbiguousUserMessage =
+            "More than one user matches this student code or email. Please contact an administrator.";
+
+        // Its own type, so that a database error is never mistaken for this one and
+        // shown to the user.
+        private sealed class AmbiguousUserException : Exception;
+
         private async Task<ApplicationUser?> FindUserByStudentCodeOrEmailAsync(string studentCodeOrEmail)
         {
             var normalized = studentCodeOrEmail.Trim().ToLower();
@@ -57,7 +65,7 @@ namespace SEAL.NET.Services.Implementations
                 .ToListAsync();
 
             if (matches.Count > 1)
-                throw new InvalidOperationException("More than one user matches this student code or email. Please contact an administrator.");
+                throw new AmbiguousUserException();
 
             return matches.FirstOrDefault();
         }
@@ -134,182 +142,43 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> CreateTeamAsync(Guid leaderId, CreateTeamRequest request)
         {
-            var leader = await _userManager.FindByIdAsync(leaderId.ToString());
-            if (leader == null)
-                return ServiceResult.NotFound("User not found.");
+            // Same race as AddMemberAsync: two requests can both see that the leader has
+            // no team in this event before either one saves.
+            var strategy = _context.Database.CreateExecutionStrategy();
+            Team team = null!;
+            List<Guid> invitedMemberIds = [];
 
-            if (!leader.IsApproved)
-                return ServiceResult.BadRequest("Your account is disabled or not allowed to access.");
-
-            var category = await _context.Categories
-                .Include(c => c.Event)
-                .FirstOrDefaultAsync(c => c.CategoryId == request.CategoryId);
-
-            if (category == null)
-                return ServiceResult.NotFound("Category not found.");
-
-            var registrationValidation = await ValidateRegistrationOpenAsync(request.CategoryId);
-            if (registrationValidation != null)
-                return registrationValidation;
-
-            var eventId = category.EventId;
-
-            var memberIdsFromCodes = new List<Guid>();
-            var memberCodes = request.MemberStudentCodesOrEmails
-                .Concat(request.MemberStudentCodes)
-                .Where(code => !string.IsNullOrWhiteSpace(code))
-                .Distinct(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var memberCode in memberCodes)
+            try
             {
-                ApplicationUser? member;
-                try
+                var failure = await strategy.ExecuteAsync(async () =>
                 {
-                    member = await FindUserByStudentCodeOrEmailAsync(memberCode);
-                }
-                catch (InvalidOperationException ex)
-                {
-                    return ServiceResult.BadRequest(ex.Message);
-                }
+                    _context.ChangeTracker.Clear();
+                    await using var transaction =
+                        await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
-                if (member == null)
-                    return ServiceResult.BadRequest($"No active user found for student code or email: {memberCode}.");
+                    var (error, created, invited) = await TryCreateTeamAsync(leaderId, request);
+                    if (error != null)
+                        return error;
 
-                memberIdsFromCodes.Add(member.Id);
+                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                    (team, invitedMemberIds) = (created!, invited);
+                    return null;
+                });
+
+                if (failure != null)
+                    return failure;
             }
-
-            var allMemberIds = request.MemberIds
-                .Concat(memberIdsFromCodes)
-                .Append(leaderId)
-                .Distinct()
-                .ToList();
-
-            if (allMemberIds.Count < 3 || allMemberIds.Count > 5)
-                return ServiceResult.BadRequest("A team must have 3 to 5 members including the leader.");
-
-            var existingUsers = await _context.Users
-                .Where(u => allMemberIds.Contains(u.Id))
-                .Select(u => u.Id)
-                .ToListAsync();
-
-            if (existingUsers.Count != allMemberIds.Count)
-                return ServiceResult.BadRequest("One or more members do not exist.");
-
-            var unapprovedUsers = await _context.Users
-                .Where(u => allMemberIds.Contains(u.Id) && !u.IsApproved)
-                .Select(u => u.Email)
-                .ToListAsync();
-
-            if (unapprovedUsers.Any())
-                return ServiceResult.BadRequestBody(new
-                {
-                    message = "One or more members' accounts are disabled or not allowed to access.",
-                    users = unapprovedUsers
-                });
-
-            var categoryIdsInSameEvent = await _context.Categories
-                .Where(c => c.EventId == eventId)
-                .Select(c => c.CategoryId)
-                .ToListAsync();
-
-            var alreadyJoined = await _context.TeamMembers
-                .Include(tm => tm.Team)
-                .Where(tm =>
-                    allMemberIds.Contains(tm.UserId) &&
-                    categoryIdsInSameEvent.Contains(tm.Team!.CategoryId))
-                .Select(tm => new
-                {
-                    tm.UserId,
-                    tm.User!.Email,
-                    tm.Team!.TeamName
-                })
-                .ToListAsync();
-
-            if (alreadyJoined.Any())
-                return ServiceResult.BadRequestBody(new
-                {
-                    message = "One or more members already joined a team in this event.",
-                    users = alreadyJoined
-                });
-
-            var duplicateTeamName = await _context.Teams.AnyAsync(t =>
-                t.CategoryId == request.CategoryId &&
-                t.TeamName.ToLower() == request.TeamName.ToLower());
-
-            if (duplicateTeamName)
+            catch (Exception ex) when (PostgresErrors.IsSerializationFailure(ex))
+            {
+                _logger.LogWarning(ex, "Creating a team for leader {LeaderId} kept clashing with other requests.", leaderId);
+                return ServiceResult.ConcurrentUpdate();
+            }
+            catch (DbUpdateException ex) when (PostgresErrors.IsUniqueViolation(ex))
+            {
+                // Another request took the name after the check above it.
                 return ServiceResult.BadRequest("Team name already exists in this category.");
-
-            // Optional inline mentor: resolved and validated BEFORE anything is added
-            // to the change tracker. NotificationService shares this scoped
-            // DbContext and calls SaveChangesAsync, so any Add() staged before a
-            // later validation failure would already be committed by the time we
-            // returned BadRequest — leaving a half-created team behind.
-            ApplicationUser? mentor = null;
-            if (request.MentorId.HasValue)
-            {
-                mentor = await _userManager.FindByIdAsync(request.MentorId.Value.ToString());
-                if (mentor == null)
-                    return ServiceResult.BadRequest("Selected mentor was not found.");
-
-                if (!mentor.IsApproved)
-                    return ServiceResult.BadRequest("Selected mentor's account is disabled.");
-
-                if (!await _userManager.IsInRoleAsync(mentor, "Mentor"))
-                    return ServiceResult.BadRequest("Selected user is not a mentor.");
-
-                // Mentor must have registered for this event (eventId is the team's
-                // category's event, resolved above).
-                var mentorIsRegistered = await _context.Events
-                    .Where(e => e.EventId == eventId)
-                    .SelectMany(e => e.RegisteredMentors)
-                    .AnyAsync(u => u.Id == mentor.Id);
-                if (!mentorIsRegistered)
-                    return ServiceResult.BadRequest("Selected mentor has not registered for this event.");
             }
-
-            var firstRound = await _context.Rounds
-                .Where(r => r.EventId == eventId)
-                .OrderBy(r => r.RoundOrder)
-                .FirstOrDefaultAsync();
-
-            var team = new Team
-            {
-                TeamName = request.TeamName,
-                LeaderId = leaderId,
-                CategoryId = request.CategoryId,
-                CurrentRoundId = firstRound?.RoundId,
-                Status = TeamStatus.Pending
-            };
-
-            _context.Teams.Add(team);
-
-            // Add leader as the sole initial member of the team
-            _context.TeamMembers.Add(new TeamMember
-            {
-                TeamId = team.TeamId,
-                UserId = leaderId,
-                Role = "Leader"
-            });
-
-            // For all other members, stage a pending team invitation. Notifications are
-            // sent after the save below, never between Add() calls — notifying here
-            // would flush a partially built team through the shared DbContext.
-            var invitedMemberIds = allMemberIds.Where(id => id != leaderId).ToList();
-            foreach (var memberId in invitedMemberIds)
-            {
-                _context.TeamInvitations.Add(new TeamInvitation
-                {
-                    TeamId = team.TeamId,
-                    InviterUserId = leaderId,
-                    InviteeUserId = memberId,
-                    Status = InvitationStatus.Pending,
-                    Message = $"Invitation to join team {team.TeamName}",
-                    CreatedAt = DateTime.UtcNow
-                });
-            }
-
-            // Mentor assignments are now handled directly by Admin.
-            await _context.SaveChangesAsync();
 
             // Notify invited members only after the team is persisted, so a notify
             // failure can't make the caller think creation failed. One batch call
@@ -355,6 +224,184 @@ namespace SEAL.NET.Services.Implementations
                 teamName = team.TeamName,
                 status = team.Status.ToString()
             });
+        }
+
+        /// <summary>Checks the rules and stages the new team. The caller saves and commits.</summary>
+        private async Task<(ServiceResult? Error, Team? Team, List<Guid> InvitedMemberIds)> TryCreateTeamAsync(
+            Guid leaderId, CreateTeamRequest request)
+        {
+            var leader = await _userManager.FindByIdAsync(leaderId.ToString());
+            if (leader == null)
+                return (ServiceResult.NotFound("User not found."), null, []);
+
+            if (!leader.IsApproved)
+                return (ServiceResult.BadRequest("Your account is disabled or not allowed to access."), null, []);
+
+            var category = await _context.Categories
+                .Include(c => c.Event)
+                .FirstOrDefaultAsync(c => c.CategoryId == request.CategoryId);
+
+            if (category == null)
+                return (ServiceResult.NotFound("Category not found."), null, []);
+
+            var registrationValidation = await ValidateRegistrationOpenAsync(request.CategoryId);
+            if (registrationValidation != null)
+                return (registrationValidation, null, []);
+
+            var eventId = category.EventId;
+
+            var memberIdsFromCodes = new List<Guid>();
+            var memberCodes = request.MemberStudentCodesOrEmails
+                .Concat(request.MemberStudentCodes)
+                .Where(code => !string.IsNullOrWhiteSpace(code))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var memberCode in memberCodes)
+            {
+                ApplicationUser? member;
+                try
+                {
+                    member = await FindUserByStudentCodeOrEmailAsync(memberCode);
+                }
+                catch (AmbiguousUserException)
+                {
+                    return (ServiceResult.BadRequest(AmbiguousUserMessage), null, []);
+                }
+
+                if (member == null)
+                    return (ServiceResult.BadRequest($"No active user found for student code or email: {memberCode}."), null, []);
+
+                memberIdsFromCodes.Add(member.Id);
+            }
+
+            var allMemberIds = request.MemberIds
+                .Concat(memberIdsFromCodes)
+                .Append(leaderId)
+                .Distinct()
+                .ToList();
+
+            if (allMemberIds.Count < 3 || allMemberIds.Count > 5)
+                return (ServiceResult.BadRequest("A team must have 3 to 5 members including the leader."), null, []);
+
+            var existingUsers = await _context.Users
+                .Where(u => allMemberIds.Contains(u.Id))
+                .Select(u => u.Id)
+                .ToListAsync();
+
+            if (existingUsers.Count != allMemberIds.Count)
+                return (ServiceResult.BadRequest("One or more members do not exist."), null, []);
+
+            var unapprovedUsers = await _context.Users
+                .Where(u => allMemberIds.Contains(u.Id) && !u.IsApproved)
+                .Select(u => u.FullName)
+                .ToListAsync();
+
+            if (unapprovedUsers.Any())
+                return (ServiceResult.BadRequest(
+                    "One or more members' accounts are disabled or not allowed to access.",
+                    new { users = unapprovedUsers }), null, []);
+
+            var categoryIdsInSameEvent = await _context.Categories
+                .Where(c => c.EventId == eventId)
+                .Select(c => c.CategoryId)
+                .ToListAsync();
+
+            var alreadyJoined = await _context.TeamMembers
+                .Include(tm => tm.Team)
+                .Where(tm =>
+                    allMemberIds.Contains(tm.UserId) &&
+                    categoryIdsInSameEvent.Contains(tm.Team!.CategoryId))
+                .Select(tm => new
+                {
+                    tm.UserId,
+                    tm.User!.FullName,
+                    tm.Team!.TeamName
+                })
+                .ToListAsync();
+
+            if (alreadyJoined.Any())
+                return (ServiceResult.BadRequest(
+                    "One or more members already joined a team in this event.",
+                    new { users = alreadyJoined }), null, []);
+
+            var duplicateTeamName = await _context.Teams.AnyAsync(t =>
+                t.CategoryId == request.CategoryId &&
+                t.TeamName.ToLower() == request.TeamName.ToLower());
+
+            if (duplicateTeamName)
+                return (ServiceResult.BadRequest("Team name already exists in this category."), null, []);
+
+            // Optional inline mentor: resolved and validated BEFORE anything is added
+            // to the change tracker. NotificationService shares this scoped
+            // DbContext and calls SaveChangesAsync, so any Add() staged before a
+            // later validation failure would already be committed by the time we
+            // returned BadRequest — leaving a half-created team behind.
+            ApplicationUser? mentor = null;
+            if (request.MentorId.HasValue)
+            {
+                mentor = await _userManager.FindByIdAsync(request.MentorId.Value.ToString());
+                if (mentor == null)
+                    return (ServiceResult.BadRequest("Selected mentor was not found."), null, []);
+
+                if (!mentor.IsApproved)
+                    return (ServiceResult.BadRequest("Selected mentor's account is disabled."), null, []);
+
+                if (!await _userManager.IsInRoleAsync(mentor, "Mentor"))
+                    return (ServiceResult.BadRequest("Selected user is not a mentor."), null, []);
+
+                // Mentor must have registered for this event (eventId is the team's
+                // category's event, resolved above).
+                var mentorIsRegistered = await _context.Events
+                    .Where(e => e.EventId == eventId)
+                    .SelectMany(e => e.RegisteredMentors)
+                    .AnyAsync(u => u.Id == mentor.Id);
+                if (!mentorIsRegistered)
+                    return (ServiceResult.BadRequest("Selected mentor has not registered for this event."), null, []);
+            }
+
+            var firstRound = await _context.Rounds
+                .Where(r => r.EventId == eventId)
+                .OrderBy(r => r.RoundOrder)
+                .FirstOrDefaultAsync();
+
+            var team = new Team
+            {
+                TeamName = request.TeamName,
+                LeaderId = leaderId,
+                CategoryId = request.CategoryId,
+                CurrentRoundId = firstRound?.RoundId,
+                Status = TeamStatus.Pending
+            };
+
+            _context.Teams.Add(team);
+
+            // Add leader as the sole initial member of the team
+            _context.TeamMembers.Add(new TeamMember
+            {
+                TeamId = team.TeamId,
+                UserId = leaderId,
+                Role = "Leader"
+            });
+
+            // For all other members, stage a pending team invitation. Notifications are
+            // sent after the save below, never between Add() calls — notifying here
+            // would flush a partially built team through the shared DbContext.
+            var invitedMemberIds = allMemberIds.Where(id => id != leaderId).ToList();
+            foreach (var memberId in invitedMemberIds)
+            {
+                _context.TeamInvitations.Add(new TeamInvitation
+                {
+                    TeamId = team.TeamId,
+                    InviterUserId = leaderId,
+                    InviteeUserId = memberId,
+                    Status = InvitationStatus.Pending,
+                    Message = $"Invitation to join team {team.TeamName}",
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+
+            // Mentor assignments are now handled directly by Admin.
+            return (null, team, invitedMemberIds);
         }
 
         public async Task<ServiceResult> GetMyTeamAsync(Guid userId)
@@ -576,9 +623,9 @@ namespace SEAL.NET.Services.Implementations
             {
                 user = await FindUserByStudentCodeOrEmailAsync(request.StudentCodeOrEmail);
             }
-            catch (InvalidOperationException ex)
+            catch (AmbiguousUserException)
             {
-                return ServiceResult.BadRequest(ex.Message);
+                return ServiceResult.BadRequest(AmbiguousUserMessage);
             }
 
             if (user == null)
@@ -643,9 +690,9 @@ namespace SEAL.NET.Services.Implementations
             {
                 user = await FindUserByStudentCodeOrEmailAsync(studentCode);
             }
-            catch (InvalidOperationException ex)
+            catch (AmbiguousUserException)
             {
-                return ServiceResult.BadRequest(ex.Message);
+                return ServiceResult.BadRequest(AmbiguousUserMessage);
             }
 
             if (user == null)
@@ -788,9 +835,9 @@ namespace SEAL.NET.Services.Implementations
             {
                 newLeader = await FindUserByStudentCodeOrEmailAsync(request.NewLeaderStudentCodeOrEmail);
             }
-            catch (InvalidOperationException ex)
+            catch (AmbiguousUserException)
             {
-                return ServiceResult.BadRequest(ex.Message);
+                return ServiceResult.BadRequest(AmbiguousUserMessage);
             }
 
             if (newLeader == null)
@@ -819,41 +866,84 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> AddMemberAsync(Guid currentUserId, Guid teamId, AddTeamMemberRequest request)
         {
+            // Two requests can both see a free seat before either one saves, which used
+            // to leave a team with six members. Serializable isolation makes PostgreSQL
+            // reject one of them; the execution strategy then runs it again, and the
+            // second time the size check sees the new member. This only protects against
+            // other serializable transactions, so AcceptInvitationAsync uses the same level.
+            var strategy = _context.Database.CreateExecutionStrategy();
+            var teamName = string.Empty;
+
+            try
+            {
+                var failure = await strategy.ExecuteAsync(async () =>
+                {
+                    // A second run must not reuse entities loaded by the first one.
+                    _context.ChangeTracker.Clear();
+                    await using var transaction =
+                        await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+                    var (error, team) = await TryAddMemberAsync(currentUserId, teamId, request.UserId);
+                    if (error != null)
+                        return error;
+
+                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                    teamName = team!.TeamName;
+                    return null;
+                });
+
+                if (failure != null)
+                    return failure;
+            }
+            catch (Exception ex) when (PostgresErrors.IsSerializationFailure(ex))
+            {
+                _logger.LogWarning(ex, "Adding a member to team {TeamId} kept clashing with other requests.", teamId);
+                return ServiceResult.ConcurrentUpdate();
+            }
+
+            // Sent after the commit, so a rolled-back attempt never notifies anyone.
+            await _notificationService.CreateAsync(
+                request.UserId,
+                "Added to team",
+                $"You were added to team {teamName}.",
+                "team");
+
+            return ServiceResult.OkMessage("Member added successfully.");
+        }
+
+        /// <summary>Checks the rules and stages the new member. The caller saves and commits.</summary>
+        private async Task<(ServiceResult? Error, Team? Team)> TryAddMemberAsync(
+            Guid currentUserId, Guid teamId, Guid userId)
+        {
             var team = await _context.Teams
                 .Include(t => t.Members)
                 .Include(t => t.Category)
                 .FirstOrDefaultAsync(t => t.TeamId == teamId);
 
             if (team == null)
-                return ServiceResult.NotFound("Team not found.");
+                return (ServiceResult.NotFound("Team not found."), null);
 
             var registrationValidation = await ValidateRegistrationOpenAsync(team.CategoryId);
             if (registrationValidation != null)
-                return registrationValidation;
+                return (registrationValidation, null);
 
-            var user = await _userManager.FindByIdAsync(request.UserId.ToString());
+            var user = await _userManager.FindByIdAsync(userId.ToString());
             if (user == null)
-                return ServiceResult.NotFound("User not found.");
+                return (ServiceResult.NotFound("User not found."), null);
 
             var validationResult = await ValidateCanAddMemberAsync(team, currentUserId, user);
             if (validationResult != null)
-                return validationResult;
+                return (validationResult, null);
 
             _context.TeamMembers.Add(new TeamMember
             {
                 TeamId = team.TeamId,
-                UserId = request.UserId,
+                UserId = userId,
                 Role = "Member"
             });
 
-            await _context.SaveChangesAsync();
-            await _notificationService.CreateAsync(
-                user.Id,
-                "Added to team",
-                $"You were added to team {team.TeamName}.",
-                "team");
-
-            return ServiceResult.OkMessage("Member added successfully.");
+            return (null, team);
         }
 
         public async Task<ServiceResult> RemoveMemberAsync(Guid currentUserId, Guid teamId, Guid userId)
@@ -1300,7 +1390,7 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Join request sent successfully.");
         }
 
-        public async Task<ServiceResult> SearchMemberEmailsAsync(Guid currentUserId, string query, Guid categoryId)
+        public async Task<ServiceResult> SearchMembersAsync(Guid currentUserId, string query, Guid categoryId)
         {
             if (string.IsNullOrWhiteSpace(query))
             {
@@ -1341,15 +1431,21 @@ namespace SEAL.NET.Services.Implementations
                             u.Id != currentUserId &&
                             !userIdsAlreadyJoined.Contains(u.Id) &&
                             (
-                                (u.Email != null && u.Email.ToLower().Contains(queryLower)) ||
+                                // Whole address only: a partial match would let
+                                // anyone list other people's emails letter by letter.
+                                (u.Email != null && u.Email.ToLower() == queryLower) ||
                                 (u.StudentCode != null && u.StudentCode.ToLower().Contains(queryLower)) ||
-                                (u.FullName != null && u.FullName.ToLower().Contains(queryLower))
+                                // Invitations go out by student code or email,
+                                // so a name alone only finds people with a code.
+                                (u.StudentCode != null && u.FullName.ToLower().Contains(queryLower))
                             ))
+                .OrderBy(u => u.FullName)
                 .Select(u => new
                 {
-                    Email = u.Email,
-                    FullName = u.FullName,
-                    StudentCode = u.StudentCode
+                    u.Id,
+                    u.FullName,
+                    u.StudentCode,
+                    u.SchoolName
                 })
                 .Take(10)
                 .ToListAsync();
